@@ -23,7 +23,8 @@ $refs = @(
     "/r:$fx\System.Windows.Forms.dll",
     "/r:$fx\System.Web.Extensions.dll",
     "/r:$fx\System.Security.dll",
-    "/r:$fx\System.Net.Http.dll"
+    "/r:$fx\System.Net.Http.dll",
+    "/r:$fx\System.Management.dll"
 )
 
 $appSrc = @(
@@ -40,29 +41,43 @@ $appSrc = @(
 )
 
 $exePath = Join-Path $outDir "NotchDesk.exe"
+
+# Stop running NotchDesk so we always overwrite the single build\NotchDesk.exe
+Get-Process -Name "NotchDesk" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 250
+
+# Remove any stale extra executables from build\
+Get-ChildItem $outDir -Filter "NotchDesk.*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem $outDir -Filter "NotchDesk.Tests.*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
 Write-Host "Building $exePath..."
 & $csc /nologo /target:winexe /platform:anycpu /optimize+ "/out:$exePath" @refs @appSrc
 if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 
 $testSrc = @(
+    (Join-Path $root "src\AssemblyInfo.cs"),
     (Join-Path $root "src\Models.cs"),
     (Join-Path $root "src\Storage.cs"),
     (Join-Path $root "src\NativeApi.cs"),
     (Join-Path $root "src\CoreServices.cs"),
     (Join-Path $root "tests\Tests.cs")
 )
-$testExe = Join-Path $outDir "NotchDesk.Tests.exe"
-Write-Host "Building $testExe..."
-& $csc /nologo /target:exe /platform:anycpu /debug+ "/out:$testExe" @refs @testSrc
-if ($LASTEXITCODE -ne 0) { throw "Test build failed with exit code $LASTEXITCODE" }
-
-Write-Host "Running unit tests..."
-& $testExe
-if ($LASTEXITCODE -ne 0) { throw "Unit tests failed with exit code $LASTEXITCODE" }
+$testExe = Join-Path $env:TEMP "NotchDesk.Tests.exe"
+try {
+    Write-Host "Running unit tests..."
+    & $csc /nologo /target:exe /platform:anycpu /debug+ "/out:$testExe" @refs @testSrc
+    if ($LASTEXITCODE -ne 0) { throw "Test build failed with exit code $LASTEXITCODE" }
+    & $testExe
+    if ($LASTEXITCODE -ne 0) { throw "Unit tests failed with exit code $LASTEXITCODE" }
+}
+finally {
+    Remove-Item $testExe -Force -ErrorAction SilentlyContinue
+    Remove-Item ($testExe -replace '\.exe$', '.pdb') -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "Running UI smoke test..."
-& $exePath --smoke-test
-if ($LASTEXITCODE -ne 0) { throw "UI smoke test failed with exit code $LASTEXITCODE" }
+$p = Start-Process -FilePath $exePath -ArgumentList "--smoke-test" -NoNewWindow -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "UI smoke test failed with exit code $($p.ExitCode)" }
 
 $sizeKb = [Math]::Round((Get-Item $exePath).Length / 1KB, 1)
 Write-Host "SUCCESS: $exePath ($sizeKb KB)"

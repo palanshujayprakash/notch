@@ -321,9 +321,21 @@ namespace NotchDesk
             if (includeWifi)
             {
                 string wifiText;
-                bool wifiOk = TryGetWifiStatus(out wifiText);
+                int wifiSig;
+                bool wifiSigOk;
+                bool wifiOk = TryGetWifiStatus(out wifiText, out wifiSig, out wifiSigOk);
                 s.WifiAvailable = wifiOk;
                 s.WifiText = wifiText;
+                s.WifiSignalAvailable = wifiSigOk;
+                s.WifiSignalPercent = wifiSig;
+            }
+
+            // Brightness (graceful on desktop monitors without WMI brightness)
+            int bri;
+            if (TryGetBrightnessPercent(out bri))
+            {
+                s.BrightnessAvailable = true;
+                s.BrightnessPercent = bri;
             }
 
             // Volume via CoreAudio COM
@@ -343,9 +355,11 @@ namespace NotchDesk
             return s;
         }
 
-        private static bool TryGetWifiStatus(out string text)
+        private static bool TryGetWifiStatus(out string text, out int signalPercent, out bool hasSignal)
         {
             text = "Not available";
+            signalPercent = 0;
+            hasSignal = false;
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo("netsh", "wlan show interfaces");
@@ -371,6 +385,15 @@ namespace NotchDesk
                         else if (line.StartsWith("Signal", StringComparison.OrdinalIgnoreCase) && line.Contains(":"))
                             signal = line.Substring(line.IndexOf(':') + 1).Trim();
                     }
+                    if (!string.IsNullOrEmpty(signal))
+                    {
+                        int parsed;
+                        if (int.TryParse(signal.Replace("%", "").Trim(), out parsed))
+                        {
+                            signalPercent = Math.Max(0, Math.Min(100, parsed));
+                            hasSignal = true;
+                        }
+                    }
                     if (state.Equals("connected", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(ssid))
                     {
                         text = string.IsNullOrEmpty(signal) ? ssid : (ssid + " (" + signal + ")");
@@ -385,6 +408,32 @@ namespace NotchDesk
             }
             catch { }
             text = "No Wi-Fi / Ethernet";
+            return false;
+        }
+
+        public static bool TryGetBrightnessPercent(out int percent)
+        {
+            percent = 0;
+            try
+            {
+                using (System.Management.ManagementObjectSearcher searcher =
+                    new System.Management.ManagementObjectSearcher("root\\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness"))
+                {
+                    using (System.Management.ManagementObjectCollection results = searcher.Get())
+                    {
+                        foreach (System.Management.ManagementBaseObject obj in results)
+                        {
+                            object raw = obj["CurrentBrightness"];
+                            if (raw != null)
+                            {
+                                percent = Math.Max(0, Math.Min(100, Convert.ToInt32(raw)));
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
             return false;
         }
 

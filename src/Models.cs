@@ -123,7 +123,7 @@ namespace NotchDesk
             Use24HourClock = false;
             TempUnit = "C";
             EdgeLighting = true;
-            AccentHex = "#38BDF8";
+            AccentHex = "#3A3A44";
             CompanionEnabled = true;
             AutoCollapseOnLeave = true;
             FilterSensitiveClipboard = true;
@@ -422,7 +422,11 @@ namespace NotchDesk
         public bool IsCharging;
         public string PowerLineText;
         public bool WifiAvailable;
+        public int WifiSignalPercent;
+        public bool WifiSignalAvailable;
         public string WifiText;
+        public bool BrightnessAvailable;
+        public int BrightnessPercent;
         public bool VolumeAvailable;
         public int VolumePercent;
         public bool IsMuted;

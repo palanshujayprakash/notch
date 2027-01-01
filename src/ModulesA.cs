@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -30,85 +29,188 @@ namespace NotchDesk
         private static string _weatherStatus = "";
         private static string _selectedNoteId = "";
 
-        // 1. Home Dashboard
+        // 1. Home Dashboard (3-column hero layout + compact quick strip)
         public static UIElement BuildHome(AppContext ctx)
         {
             ThemePalette p = ctx.Theme;
-            UniformGrid grid = new UniformGrid { Columns = 3, Rows = 1, Margin = new Thickness(0, 2, 0, 0) };
-            SystemSnapshot s = ctx.SystemSnap;
+            StackPanel root = new StackPanel();
 
-            int totalSeconds = 0;
+            // Top 3 hero cards matching the minimalist monochrome layout
+            UniformGrid hero = new UniformGrid { Columns = 3, Margin = new Thickness(0) };
+
+            // Card 1: SCREEN TIME
+            StackPanel stP = new StackPanel();
+            stP.Children.Add(ThemeManager.CardHeader(p, ThemeManager.IconBars, "SCREEN TIME"));
+
+            int totalSec = 0;
+            string topApp = "";
+            int topSec = 0;
+            List<int> barValues = new List<int>();
             if (ctx.Store.ScreenTime != null && ctx.Store.ScreenTime.AppSeconds != null)
-                foreach (int seconds in ctx.Store.ScreenTime.AppSeconds.Values) totalSeconds += seconds;
-            string screenTime = totalSeconds >= 3600 ? string.Format("{0}h {1:00}m", totalSeconds / 3600, (totalSeconds % 3600) / 60) : string.Format("{0}m", totalSeconds / 60);
-            string topApp = "Today's activity";
-            if (ctx.Store.ScreenTime != null && ctx.Store.ScreenTime.AppSeconds != null && ctx.Store.ScreenTime.AppSeconds.Count > 0)
             {
-                KeyValuePair<string, int> best = ctx.Store.ScreenTime.AppSeconds.OrderByDescending(kv => kv.Value).First();
-                topApp = best.Key + " · " + string.Format("{0}m", best.Value / 60);
+                foreach (KeyValuePair<string, int> kv in ctx.Store.ScreenTime.AppSeconds)
+                {
+                    totalSec += kv.Value;
+                    barValues.Add(kv.Value);
+                    if (kv.Value > topSec) { topSec = kv.Value; topApp = kv.Key; }
+                }
             }
-            StackPanel usage = new StackPanel();
-            usage.Children.Add(ThemeManager.Muted(p, "▥  SCREEN TIME", 11));
-            usage.Children.Add(new TextBlock { Text = screenTime, FontSize = 32, FontWeight = FontWeights.Bold, Foreground = p.TextPrimary, Margin = new Thickness(0, 24, 0, 3) });
-            usage.Children.Add(new TextBlock { Text = topApp, FontSize = 11.5, Foreground = p.TextMuted, TextTrimming = TextTrimming.CharacterEllipsis });
-            Border usageCard = ThemeManager.Card(p, usage, new Thickness(0, 0, 7, 0), new Thickness(14, 13, 12, 14));
-            usageCard.CornerRadius = new CornerRadius(20);
-            usageCard.Cursor = System.Windows.Input.Cursors.Hand;
-            usageCard.MouseLeftButtonUp += delegate { ctx.Navigate(ModuleId.ScreenTime); };
-            grid.Children.Add(usageCard);
-
-            StackPanel system = new StackPanel();
-            system.Children.Add(ThemeManager.Muted(p, "⚙  SYSTEM", 11));
-            AddMetric(system, p, "CPU", s.CpuAvailable ? s.CpuPercent : 0, s.CpuAvailable);
-            AddMetric(system, p, "RAM", s.MemoryAvailable ? s.MemoryPercent : 0, s.MemoryAvailable);
-            AddMetric(system, p, "DISK", s.DiskAvailable ? s.DiskPercent : 0, s.DiskAvailable);
-            Border systemCard = ThemeManager.Card(p, system, new Thickness(0, 0, 7, 0), new Thickness(14, 13, 12, 14));
-            systemCard.CornerRadius = new CornerRadius(20);
-            systemCard.Cursor = System.Windows.Input.Cursors.Hand;
-            systemCard.MouseLeftButtonUp += delegate { ctx.Navigate(ModuleId.System); };
-            grid.Children.Add(systemCard);
-
-            StackPanel focus = new StackPanel();
-            focus.Children.Add(ThemeManager.Muted(p, "◴  FOCUS", 11));
-            Grid focusLine = new Grid { Margin = new Thickness(0, 25, 0, 0) };
-            focusLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            focusLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            TextBlock time = new TextBlock { Text = ctx.Timer.FormatDisplay(), FontSize = 29, FontWeight = FontWeights.Bold, Foreground = ctx.Timer.Running ? p.Accent : p.TextPrimary, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(time, 0); focusLine.Children.Add(time);
-            System.Windows.Controls.Button toggle = ThemeManager.ActionBtn(p, ctx.Timer.Running ? "Ⅱ" : "▶", delegate
+            barValues.Sort();
+            int totalH = totalSec / 3600;
+            int totalM = (totalSec % 3600) / 60;
+            string heroTime = totalH > 0 ? string.Format("{0}h {1}m", totalH, totalM) : string.Format("{0}m", totalM);
+            stP.Children.Add(new TextBlock
             {
-                ctx.Timer.Running = !ctx.Timer.Running;
-                ctx.RefreshCurrentView();
-            }, true);
-            toggle.Width = 42; toggle.Height = 42; toggle.FontSize = 16;
-            Grid.SetColumn(toggle, 1); focusLine.Children.Add(toggle);
-            focus.Children.Add(focusLine);
-            focus.Children.Add(ThemeManager.Muted(p, ctx.Timer.Running ? "Focusing" : ctx.Timer.Phase + " · Ready", 12));
-            Border focusCard = ThemeManager.Card(p, focus, new Thickness(0), new Thickness(14, 13, 12, 14));
-            focusCard.CornerRadius = new CornerRadius(20);
-            focusCard.Cursor = System.Windows.Input.Cursors.Hand;
-            focusCard.MouseLeftButtonUp += delegate { ctx.Navigate(ModuleId.Focus); };
-            grid.Children.Add(focusCard);
+                Text = heroTime,
+                FontSize = 25,
+                FontWeight = FontWeights.Bold,
+                Foreground = p.TextPrimary,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
 
-            return grid;
-        }
+            StackPanel topAppRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            topAppRow.Children.Add(new Border
+            {
+                Width = 8,
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                Background = totalSec > 0 ? p.ActiveTileBg : p.TrackBg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 7, 0)
+            });
+            topAppRow.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(topApp) ? "No usage tracked yet" : topApp,
+                FontSize = 12,
+                Foreground = p.TextMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 170,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            stP.Children.Add(topAppRow);
 
-        private static void AddMetric(StackPanel parent, ThemePalette p, string name, double value, bool available)
-        {
-            Grid row = new Grid { Margin = new Thickness(0, 11, 0, 0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(55) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            TextBlock label = ThemeManager.Muted(p, name, 10.5);
-            label.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(label, 0); row.Children.Add(label);
-            Border track = new Border { Height = 7, CornerRadius = new CornerRadius(4), Background = p.InputBg, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(track, 1); row.Children.Add(track);
-            Border fill = new Border { Height = 7, CornerRadius = new CornerRadius(4), Background = p.TextPrimary, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = available ? Math.Max(4, Math.Min(100, value)) : 4 };
-            Grid.SetColumn(fill, 1); row.Children.Add(fill);
-            TextBlock percent = ThemeManager.Muted(p, available ? string.Format("{0:0}%", value) : "—", 10.5);
-            percent.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
-            Grid.SetColumn(percent, 1); row.Children.Add(percent);
-            parent.Children.Add(row);
+            // 7 vertical pill bars derived from real tracked apps (no fake data)
+            StackPanel barsRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Height = 34,
+                VerticalAlignment = VerticalAlignment.Bottom
+            };
+            int barCount = 7;
+            int maxBar = topSec > 0 ? topSec : 1;
+            int startIdx = Math.Max(0, barValues.Count - barCount);
+            int padCount = Math.Max(0, barCount - (barValues.Count - startIdx));
+            for (int i = 0; i < barCount; i++)
+            {
+                double h = 7;
+                bool isLast = (i == barCount - 1) && totalSec > 0;
+                if (i >= padCount)
+                {
+                    int val = barValues[startIdx + (i - padCount)];
+                    h = Math.Max(9, Math.Round(32.0 * val / maxBar));
+                }
+                barsRow.Children.Add(new Border
+                {
+                    Width = 11,
+                    Height = h,
+                    CornerRadius = new CornerRadius(4),
+                    Background = isLast ? p.ActiveTileBg : p.TrackBg,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(0, 0, i == barCount - 1 ? 0 : 9, 0)
+                });
+            }
+            stP.Children.Add(barsRow);
+            Border stCard = ThemeManager.Card(p, stP, new Thickness(0, 0, 7, 0), new Thickness(12, 11, 12, 11), 15);
+            stCard.MinHeight = 146;
+            stCard.Cursor = System.Windows.Input.Cursors.Hand;
+            stCard.MouseLeftButtonUp += delegate { ctx.Navigate(ModuleId.ScreenTime); };
+            hero.Children.Add(stCard);
+
+            // Card 2: SYSTEM (3 circular vector ring gauges)
+            StackPanel sysP = new StackPanel();
+            sysP.Children.Add(ThemeManager.CardHeader(p, ThemeManager.GetModulePathData(ModuleId.System), "SYSTEM"));
+            SystemSnapshot s = ctx.SystemSnap;
+            double? cpuVal = s.CpuAvailable ? (double?)s.CpuPercent : null;
+            double? ramVal = s.MemoryAvailable ? (double?)s.MemoryPercent : null;
+            double? diskVal = s.DiskAvailable ? (double?)s.DiskPercent : null;
+
+            StackPanel rings = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 18, 0, 0)
+            };
+            rings.Children.Add(ThemeManager.RingGauge(p, "CPU", cpuVal, 50));
+            rings.Children.Add(ThemeManager.RingGauge(p, "RAM", ramVal, 50));
+            rings.Children.Add(ThemeManager.RingGauge(p, "DISK", diskVal, 50));
+            sysP.Children.Add(rings);
+            Border sysCard = ThemeManager.Card(p, sysP, new Thickness(0, 0, 7, 0), new Thickness(10, 11, 10, 11), 15);
+            sysCard.MinHeight = 146;
+            sysCard.Cursor = System.Windows.Input.Cursors.Hand;
+            sysCard.MouseLeftButtonUp += delegate { ctx.Navigate(ModuleId.System); };
+            hero.Children.Add(sysCard);
+
+            // Card 3: FOCUS (big timer + circular Play/Pause button)
+            StackPanel focP = new StackPanel();
+            focP.Children.Add(ThemeManager.CardHeader(p, ThemeManager.GetModulePathData(ModuleId.Focus), "FOCUS"));
+
+            Grid focBody = new Grid { Margin = new Thickness(0, 18, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            focBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            focBody.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel focText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            focText.Children.Add(new TextBlock
+            {
+                Text = ctx.Timer.FormatDisplay(),
+                FontSize = 26,
+                FontWeight = FontWeights.Bold,
+                Foreground = p.TextPrimary
+            });
+            string phaseStatus = ctx.Timer.Running
+                ? (ctx.Timer.Phase == "Focus" ? "Focusing" : ctx.Timer.Phase)
+                : (ctx.Timer.Phase + " • Paused");
+            focText.Children.Add(new TextBlock
+            {
+                Text = phaseStatus,
+                FontSize = 11,
+                Foreground = p.TextMuted,
+                Margin = new Thickness(1, 2, 0, 0)
+            });
+            Grid.SetColumn(focText, 0);
+            focBody.Children.Add(focText);
+
+            Button playBtn = ThemeManager.CircleBtn(
+                p,
+                ThemeManager.VectorIcon(ctx.Timer.Running ? ThemeManager.IconPause : ThemeManager.IconPlay, p.TextPrimary, 14, 1.5, true),
+                ctx.Timer.Running ? "Pause timer" : "Start timer",
+                delegate
+                {
+                    ctx.Timer.Running = !ctx.Timer.Running;
+                    ctx.RefreshCurrentView();
+                },
+                42);
+            playBtn.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(playBtn, 1);
+            focBody.Children.Add(playBtn);
+            focP.Children.Add(focBody);
+
+            Border focCard = ThemeManager.Card(p, focP, new Thickness(0), new Thickness(12, 11, 12, 11), 15);
+            focCard.MinHeight = 146;
+            focCard.Cursor = System.Windows.Input.Cursors.Hand;
+            focCard.MouseLeftButtonUp += delegate(object sender, System.Windows.Input.MouseButtonEventArgs e)
+            {
+                DependencyObject d = e.OriginalSource as DependencyObject;
+                while (d != null && d != focCard)
+                {
+                    if (d is Button) return;
+                    d = VisualTreeHelper.GetParent(d);
+                }
+                ctx.Navigate(ModuleId.Focus);
+            };
+            hero.Children.Add(focCard);
+            root.Children.Add(hero);
+            return root;
         }
 
         // 2. Clipboard History

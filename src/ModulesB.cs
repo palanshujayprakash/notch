@@ -282,58 +282,117 @@ namespace NotchDesk
             return root;
         }
 
-        // 12. System Status
+        // 12. System Status (live gauges + sparkline graphs + volume control)
         public static UIElement BuildSystem(AppContext ctx)
         {
             ThemePalette p = ctx.Theme;
             SystemSnapshot s = ctx.SystemSnap;
             StackPanel root = new StackPanel();
 
-            StackPanel cpu = new StackPanel();
-            cpu.Children.Add(ThemeManager.Title(p, "CPU  —  " + (s.CpuAvailable ? string.Format("{0:0.0}%", s.CpuPercent) : "Sampling..."), 12.5));
-            cpu.Children.Add(ThemeManager.Bar(p, s.CpuAvailable ? s.CpuPercent : 0));
-            root.Children.Add(ThemeManager.Card(p, cpu));
+            // 5 compact metric cards (CPU, RAM, DISK, Wi-Fi, Battery) with live ring gauge + sparkline graph
+            System.Windows.Controls.Primitives.UniformGrid grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5, Margin = new Thickness(0, 0, 0, 6) };
 
-            StackPanel mem = new StackPanel();
-            mem.Children.Add(ThemeManager.Title(p, "Memory  —  " + (s.MemoryAvailable ? string.Format("{0:0.0} / {1:0.0} GB ({2:0}%)", s.MemoryUsedGb, s.MemoryTotalGb, s.MemoryPercent) : "Unavailable"), 12.5));
-            mem.Children.Add(ThemeManager.Bar(p, s.MemoryAvailable ? s.MemoryPercent : 0));
-            root.Children.Add(ThemeManager.Card(p, mem));
+            grid.Children.Add(BuildSysMetricCard(
+                p, "CPU",
+                s.CpuAvailable ? (double?)s.CpuPercent : null,
+                s.CpuAvailable ? string.Format("{0:0}% load", s.CpuPercent) : "Sampling...",
+                ctx.CpuHistory,
+                p.ActiveTileBg,
+                false));
 
-            StackPanel disk = new StackPanel();
-            disk.Children.Add(ThemeManager.Title(p, "Disk (" + (s.DiskName ?? "?") + ")  —  " + (s.DiskAvailable ? string.Format("{0:0.0} GB free of {1:0.0} GB ({2:0}% used)", s.DiskFreeGb, s.DiskTotalGb, s.DiskPercent) : "Unavailable"), 12.5));
-            disk.Children.Add(ThemeManager.Bar(p, s.DiskAvailable ? s.DiskPercent : 0));
-            root.Children.Add(ThemeManager.Card(p, disk));
+            grid.Children.Add(BuildSysMetricCard(
+                p, "RAM",
+                s.MemoryAvailable ? (double?)s.MemoryPercent : null,
+                s.MemoryAvailable ? string.Format("{0:0.0}/{1:0.0}G", s.MemoryUsedGb, s.MemoryTotalGb) : "Unavailable",
+                ctx.RamHistory,
+                p.ActiveTileBg,
+                false));
 
-            StackPanel net = new StackPanel();
-            net.Children.Add(ThemeManager.Title(p, "Battery & Wi-Fi", 12.5));
-            string bat = s.HasBattery ? string.Format("{0}% ({1})", s.BatteryPercent, s.PowerLineText) : s.PowerLineText;
-            net.Children.Add(ThemeManager.Muted(p, "Battery: " + bat));
-            net.Children.Add(ThemeManager.Muted(p, "Wi-Fi: " + (string.IsNullOrEmpty(s.WifiText) ? "Checking..." : s.WifiText)));
-            root.Children.Add(ThemeManager.Card(p, net));
+            grid.Children.Add(BuildSysMetricCard(
+                p, "DISK " + (s.DiskName ?? ""),
+                s.DiskAvailable ? (double?)s.DiskPercent : null,
+                s.DiskAvailable ? string.Format("{0:0}G free", s.DiskFreeGb) : "Unavailable",
+                ctx.DiskHistory,
+                p.ActiveTileBg,
+                false));
 
-            StackPanel vol = new StackPanel();
-            vol.Children.Add(ThemeManager.Title(p, "Master Volume  —  " + (s.VolumeAvailable ? (s.IsMuted ? "Muted (" + s.VolumePercent + "%)" : s.VolumePercent + "%") : "Unavailable"), 12.5));
+            string wifiSub = !string.IsNullOrEmpty(s.WifiText) ? s.WifiText : "Checking...";
+            if (wifiSub.Length > 15) wifiSub = wifiSub.Substring(0, 15) + "...";
+            grid.Children.Add(BuildSysMetricCard(
+                p, "WI-FI",
+                s.WifiSignalAvailable ? (double?)s.WifiSignalPercent : null,
+                wifiSub,
+                ctx.WifiHistory,
+                p.ActiveTileBg,
+                false));
+
+            string batSub = s.HasBattery ? (s.IsCharging ? "Charging" : "Battery") : "AC Power";
+            grid.Children.Add(BuildSysMetricCard(
+                p, "BATTERY",
+                s.HasBattery ? (double?)s.BatteryPercent : null,
+                batSub,
+                ctx.BatteryHistory,
+                s.HasBattery && s.IsCharging ? p.Success : p.ActiveTileBg,
+                true));
+
+            root.Children.Add(grid);
+
+            // Compact Master Volume control + optional brightness readout
+            StackPanel volRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string volLbl = s.VolumeAvailable ? (s.IsMuted ? "Muted" : s.VolumePercent + "%") : "N/A";
+            volRow.Children.Add(ThemeManager.VectorIcon(s.IsMuted ? ThemeManager.IconVolumeMute : ThemeManager.IconVolume, p.TextMuted, 13, 1.65));
+            TextBlock vTxt = new TextBlock { Text = "  Volume: " + volLbl, FontSize = 11, Foreground = p.TextPrimary, VerticalAlignment = VerticalAlignment.Center, Width = 86 };
+            volRow.Children.Add(vTxt);
             if (s.VolumeAvailable)
             {
-                StackPanel vr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-                Slider sl = new Slider { Minimum = 0, Maximum = 100, Value = s.VolumePercent, Width = 300, VerticalAlignment = VerticalAlignment.Center };
+                Slider sl = new Slider { Minimum = 0, Maximum = 100, Value = s.VolumePercent, Width = 240, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 8, 0) };
                 sl.ValueChanged += delegate
                 {
-                    CoreAudioVolume.TrySet((int)Math.Round(sl.Value));
+                    int nv = (int)Math.Round(sl.Value);
+                    CoreAudioVolume.TrySet(nv);
+                    vTxt.Text = "  Volume: " + nv + "%";
                 };
-                vr.Children.Add(sl);
-                vr.Children.Add(new TextBlock { Width = 10 });
-                vr.Children.Add(ThemeManager.ActionBtn(p, s.IsMuted ? "Unmute" : "Mute", delegate
+                volRow.Children.Add(sl);
+                volRow.Children.Add(ThemeManager.ActionBtn(p, s.IsMuted ? "Unmute" : "Mute", delegate
                 {
                     bool m;
                     CoreAudioVolume.TryToggleMute(out m);
                     ctx.SystemSnap = NativeApi.SampleSystem(false);
                     ctx.RefreshCurrentView();
                 }));
-                vol.Children.Add(vr);
             }
-            root.Children.Add(ThemeManager.Card(p, vol));
+            if (s.BrightnessAvailable)
+            {
+                TextBlock briTxt = new TextBlock
+                {
+                    Text = "   •   Brightness: " + s.BrightnessPercent + "%",
+                    FontSize = 11,
+                    Foreground = p.TextMuted,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                volRow.Children.Add(briTxt);
+            }
+            root.Children.Add(ThemeManager.Card(p, volRow, new Thickness(0), new Thickness(10, 6, 10, 6), 12));
             return root;
+        }
+
+        private static Border BuildSysMetricCard(ThemePalette p, string label, double? percent, string subText, List<double> history, Brush stroke, bool isLast)
+        {
+            StackPanel sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            sp.Children.Add(ThemeManager.RingGauge(p, label, percent, 44));
+            TextBlock sub = new TextBlock
+            {
+                Text = subText,
+                FontSize = 9,
+                Foreground = p.TextMuted,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 108,
+                Margin = new Thickness(0, 2, 0, 4)
+            };
+            sp.Children.Add(sub);
+            sp.Children.Add(ThemeManager.Sparkline(p, history, 104, 24, stroke));
+            return ThemeManager.Card(p, sp, new Thickness(0, 0, isLast ? 0 : 6, 0), new Thickness(6, 6, 6, 6), 12);
         }
 
         // 13. Message Banner

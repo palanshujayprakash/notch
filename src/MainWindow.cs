@@ -27,6 +27,11 @@ namespace NotchDesk
         public WeatherSnapshot Weather;
         public MediaSnapshot Media;
         public SystemSnapshot SystemSnap;
+        public List<double> CpuHistory;
+        public List<double> RamHistory;
+        public List<double> DiskHistory;
+        public List<double> WifiHistory;
+        public List<double> BatteryHistory;
         public Dictionary<string, double> CurrencyRates;
         public DateTime CurrencyUpdatedLocal;
         public List<AiUsageEntry> AiEntries;
@@ -49,6 +54,15 @@ namespace NotchDesk
         private DispatcherTimer _tickTimer;
         private DispatcherTimer _mediaTimer;
         private DispatcherTimer _saveTimer;
+        private DispatcherTimer _osdPollTimer;
+        private DispatcherTimer _osdHideTimer;
+        private bool _osdInit;
+        private int _osdTick;
+        private int _lastOsdVol = -1;
+        private bool _lastOsdMuted;
+        private int _lastOsdBright = -1;
+        private bool _brightnessSupported = true;
+        private bool _osdVisible;
         private bool _dirtySave;
         private bool _expanded;
         private bool _suppressAutoExpand;
@@ -61,23 +75,40 @@ namespace NotchDesk
         private Border _rootBorder;
         private StackPanel _rootStack;
         private Grid _pillGrid;
+        private Grid _osdPill;
+        private StackPanel _osdPillIcon;
+        private Border _osdPillFill;
+        private Grid _osdPillTrack;
+        private TextBlock _osdPillText;
+        private Grid _osdExpandedBar;
+        private StackPanel _osdExpIcon;
+        private Border _osdExpFill;
+        private Grid _osdExpTrack;
+        private TextBlock _osdExpText;
         private Ellipse _companionDot;
         private TextBlock _pillClock;
         private TextBlock _pillCenter;
         private TextBlock _pillRight;
         private TextBlock _pillChevron;
         private Grid _expandedContainer;
-        private WrapPanel _tabStrip;
+        private Grid _headerBar;
+        private StackPanel _headerLogoHost;
+        private Border _headerDividerLeft;
+        private TextBlock _headerDate;
+        private StackPanel _headerBatteryHost;
+        private Border _headerDividerRight;
+        private StackPanel _headerActionsHost;
+        private Border _dockBorder;
+        private StackPanel _dockStrip;
         private ScrollViewer _contentScroll;
         private ContentControl _contentHost;
         private TextBlock _statusFooter;
         private TextBlock _moduleHeaderTitle;
-        private System.Windows.Controls.Button _pinBtn;
 
-        private const double CollapsedWidth = 280;
-        private const double CollapsedHeight = 32;
-        private const double ExpandedDefaultWidth = 780;
-        private const double ExpandedDefaultHeight = 500;
+        private const double CollapsedWidth = 250;
+        private const double CollapsedHeight = 28;
+        private const double ExpandedDefaultWidth = 680;
+        private const double ExpandedDefaultHeight = 268;
 
         public MainWindow(bool smokeTest)
         {
@@ -92,6 +123,12 @@ namespace NotchDesk
             _ctx.Media = new MediaSnapshot();
             _ctx.Media.Note = "Waiting for media status (playback buttons always work).";
             _ctx.SystemSnap = NativeApi.SampleSystem(false);
+            _ctx.CpuHistory = new List<double>();
+            _ctx.RamHistory = new List<double>();
+            _ctx.DiskHistory = new List<double>();
+            _ctx.WifiHistory = new List<double>();
+            _ctx.BatteryHistory = new List<double>();
+            RecordSystemHistory(_ctx.SystemSnap);
             _ctx.CurrencyRates = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             _ctx.AiEntries = new List<AiUsageEntry>();
             _ctx.SaveStatus = "Local storage ready";
@@ -204,7 +241,7 @@ namespace NotchDesk
             // Collapsed notch pill header
             _pillGrid = new Grid();
             _pillGrid.Height = CollapsedHeight - 5;
-            _pillGrid.Margin = new Thickness(10, 0, 10, 0);
+            _pillGrid.Margin = new Thickness(9, 0, 9, 0);
             _pillGrid.Cursor = System.Windows.Input.Cursors.Hand;
             _pillGrid.Background = System.Windows.Media.Brushes.Transparent;
             _pillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -213,8 +250,8 @@ namespace NotchDesk
             _pillGrid.MouseLeftButtonUp += delegate { ToggleExpanded(true); };
 
             StackPanel leftPill = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _companionDot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-            _pillClock = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            _companionDot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+            _pillClock = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             leftPill.Children.Add(_companionDot);
             leftPill.Children.Add(_pillClock);
             Grid.SetColumn(leftPill, 0);
@@ -222,18 +259,18 @@ namespace NotchDesk
 
             _pillCenter = new TextBlock
             {
-                FontSize = 10.5,
+                FontSize = 10,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(6, 0, 6, 0)
+                Margin = new Thickness(5, 0, 5, 0)
             };
             Grid.SetColumn(_pillCenter, 1);
             _pillGrid.Children.Add(_pillCenter);
 
             StackPanel rightPill = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _pillRight = new TextBlock { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
-            _pillChevron = new TextBlock { Text = "\u25BE", FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            _pillRight = new TextBlock { FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
+            _pillChevron = new TextBlock { Text = "\u25BE", FontSize = 10, VerticalAlignment = VerticalAlignment.Center };
             rightPill.Children.Add(_pillRight);
             rightPill.Children.Add(_pillChevron);
             Grid.SetColumn(rightPill, 2);
@@ -241,60 +278,99 @@ namespace NotchDesk
 
             _rootStack.Children.Add(_pillGrid);
 
+            // Temporary Volume / Brightness OSD inside collapsed notch pill
+            _osdPill = new Grid();
+            _osdPill.Height = CollapsedHeight - 5;
+            _osdPill.Margin = new Thickness(10, 0, 10, 0);
+            _osdPill.Visibility = Visibility.Collapsed;
+            _osdPill.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _osdPill.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _osdPill.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _osdPillIcon = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            Grid.SetColumn(_osdPillIcon, 0);
+            _osdPill.Children.Add(_osdPillIcon);
+
+            _osdPillTrack = new Grid { Height = 6, VerticalAlignment = VerticalAlignment.Center };
+            Border osdPillTrackBg = new Border { CornerRadius = new CornerRadius(3), Height = 6 };
+            osdPillTrackBg.Tag = "osdTrack";
+            _osdPillFill = new Border { CornerRadius = new CornerRadius(3), Height = 6, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = 0 };
+            _osdPillTrack.Children.Add(osdPillTrackBg);
+            _osdPillTrack.Children.Add(_osdPillFill);
+            Grid.SetColumn(_osdPillTrack, 1);
+            _osdPill.Children.Add(_osdPillTrack);
+
+            _osdPillText = new TextBlock { FontSize = 10.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), MinWidth = 28, TextAlignment = TextAlignment.Right };
+            Grid.SetColumn(_osdPillText, 2);
+            _osdPill.Children.Add(_osdPillText);
+            _rootStack.Children.Add(_osdPill);
+
             // Expanded panel body
             _expandedContainer = new Grid();
             _expandedContainer.Visibility = Visibility.Collapsed;
-            _expandedContainer.Margin = new Thickness(12, 4, 12, 10);
-            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // tabs
-            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // subheader
+            _expandedContainer.Margin = new Thickness(14, 10, 14, 11);
+            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // top header
             _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // content
-            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // footer
+            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // bottom icon dock
 
-            _tabStrip = new WrapPanel { Margin = new Thickness(0, 2, 0, 8) };
-            Grid.SetRow(_tabStrip, 0);
-            _expandedContainer.Children.Add(_tabStrip);
+            // Single-row clean header bar
+            _headerBar = new Grid { Margin = new Thickness(2, 0, 2, 10) };
+            _headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            Grid subHeader = new Grid { Margin = new Thickness(2, 0, 2, 6) };
-            subHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            subHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            _moduleHeaderTitle = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(_moduleHeaderTitle, 0);
-            subHeader.Children.Add(_moduleHeaderTitle);
+            StackPanel headerLeft = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _headerLogoHost = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            _moduleHeaderTitle = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            _headerDividerLeft = new Border { Width = 1, Height = 16, Margin = new Thickness(12, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+            _headerDate = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+            headerLeft.Children.Add(_headerLogoHost);
+            headerLeft.Children.Add(_moduleHeaderTitle);
+            headerLeft.Children.Add(_headerDividerLeft);
+            headerLeft.Children.Add(_headerDate);
+            Grid.SetColumn(headerLeft, 0);
+            _headerBar.Children.Add(headerLeft);
 
-            StackPanel winControls = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-            _pinBtn = new System.Windows.Controls.Button
+            // Temporary Volume / Brightness OSD inline in the expanded header center
+            _osdExpandedBar = new Grid
             {
-                Content = "Pinned",
-                FontSize = 11,
-                Padding = new Thickness(7, 2, 7, 2),
-                Margin = new Thickness(0, 0, 5, 0),
-                Cursor = System.Windows.Input.Cursors.Hand
+                Visibility = Visibility.Collapsed,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(12, 0, 12, 0),
+                Width = 170
             };
-            _pinBtn.Click += delegate
-            {
-                _ctx.Store.Settings.AlwaysOnTop = !_ctx.Store.Settings.AlwaysOnTop;
-                Topmost = _ctx.Store.Settings.AlwaysOnTop;
-                ScheduleSave();
-                ApplyThemeAndShell();
-            };
-            System.Windows.Controls.Button closeBtn = new System.Windows.Controls.Button
-            {
-                Content = "Collapse",
-                FontSize = 11,
-                Padding = new Thickness(7, 2, 7, 2),
-                Cursor = System.Windows.Input.Cursors.Hand
-            };
-            closeBtn.Click += delegate
-            {
-                _suppressAutoExpand = true;
-                SetExpanded(false);
-            };
-            winControls.Children.Add(_pinBtn);
-            winControls.Children.Add(closeBtn);
-            Grid.SetColumn(winControls, 1);
-            subHeader.Children.Add(winControls);
-            Grid.SetRow(subHeader, 1);
-            _expandedContainer.Children.Add(subHeader);
+            _osdExpandedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _osdExpandedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _osdExpandedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _osdExpIcon = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
+            Grid.SetColumn(_osdExpIcon, 0);
+            _osdExpandedBar.Children.Add(_osdExpIcon);
+            _osdExpTrack = new Grid { Height = 6, VerticalAlignment = VerticalAlignment.Center };
+            Border osdExpBg = new Border { CornerRadius = new CornerRadius(3), Height = 6 };
+            osdExpBg.Tag = "osdTrack";
+            _osdExpFill = new Border { CornerRadius = new CornerRadius(3), Height = 6, HorizontalAlignment = System.Windows.HorizontalAlignment.Left, Width = 0 };
+            _osdExpTrack.Children.Add(osdExpBg);
+            _osdExpTrack.Children.Add(_osdExpFill);
+            Grid.SetColumn(_osdExpTrack, 1);
+            _osdExpandedBar.Children.Add(_osdExpTrack);
+            _osdExpText = new TextBlock { FontSize = 10.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0), MinWidth = 30, TextAlignment = TextAlignment.Right };
+            Grid.SetColumn(_osdExpText, 2);
+            _osdExpandedBar.Children.Add(_osdExpText);
+            Grid.SetColumn(_osdExpandedBar, 1);
+            _headerBar.Children.Add(_osdExpandedBar);
+
+            StackPanel headerRight = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _headerBatteryHost = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _headerDividerRight = new Border { Width = 1, Height = 16, Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            _headerActionsHost = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            headerRight.Children.Add(_headerBatteryHost);
+            headerRight.Children.Add(_headerDividerRight);
+            headerRight.Children.Add(_headerActionsHost);
+            Grid.SetColumn(headerRight, 2);
+            _headerBar.Children.Add(headerRight);
+            Grid.SetRow(_headerBar, 0);
+            _expandedContainer.Children.Add(_headerBar);
 
             _contentHost = new ContentControl();
             _contentScroll = new ScrollViewer
@@ -302,23 +378,39 @@ namespace NotchDesk
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Content = _contentHost,
-                Padding = new Thickness(0, 0, 4, 0)
+                Padding = new Thickness(0, 0, 2, 0)
             };
-            Grid.SetRow(_contentScroll, 2);
+            Grid.SetRow(_contentScroll, 1);
             _expandedContainer.Children.Add(_contentScroll);
 
-            Grid footer = new Grid { Margin = new Thickness(2, 6, 2, 0) };
-            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            _statusFooter = new TextBlock { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(_statusFooter, 0);
-            footer.Children.Add(_statusFooter);
-            TextBlock freeTag = new TextBlock { Text = "NotchDesk • Free • Local-first • No Telemetry", FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
-            freeTag.Tag = "freeTag";
-            Grid.SetColumn(freeTag, 1);
-            footer.Children.Add(freeTag);
-            Grid.SetRow(footer, 3);
-            _expandedContainer.Children.Add(footer);
+            // Bottom icon navigation dock
+            _dockBorder = new Border
+            {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Margin = new Thickness(0, 9, 0, 0),
+                Padding = new Thickness(0, 8, 0, 0)
+            };
+            ScrollViewer dockScroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            _dockStrip = new StackPanel
+            {
+                Orientation = System.Windows.Controls.Orientation.Horizontal,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            dockScroll.Content = _dockStrip;
+            _dockBorder.Child = dockScroll;
+            Grid.SetRow(_dockBorder, 2);
+            _expandedContainer.Children.Add(_dockBorder);
+
+            _statusFooter = new TextBlock
+            {
+                Visibility = Visibility.Collapsed
+            };
+            _dockBorder.ToolTip = "";
 
             _rootStack.Children.Add(_expandedContainer);
             _rootBorder.Child = _rootStack;
@@ -332,48 +424,168 @@ namespace NotchDesk
             Topmost = _ctx.Store.Settings.AlwaysOnTop;
 
             _rootBorder.Background = p.ShellBg;
+            _rootBorder.CornerRadius = _expanded ? new CornerRadius(0, 0, 26, 26) : new CornerRadius(0, 0, 14, 14);
             _rootBorder.BorderBrush = _ctx.Store.Settings.EdgeLighting ? p.Accent : p.ShellBorder;
 
             if (_ctx.Store.Settings.EdgeLighting)
             {
                 DropShadowEffect glow = new DropShadowEffect();
                 glow.Color = p.AccentColor;
-                glow.BlurRadius = 12;
+                glow.BlurRadius = 14;
                 glow.ShadowDepth = 0;
-                glow.Opacity = 0.55;
+                glow.Opacity = 0.28;
                 _rootBorder.Effect = glow;
             }
             else
             {
                 DropShadowEffect soft = new DropShadowEffect();
                 soft.Color = Colors.Black;
-                soft.BlurRadius = 10;
-                soft.ShadowDepth = 2;
-                soft.Opacity = 0.35;
+                soft.BlurRadius = 18;
+                soft.ShadowDepth = 4;
+                soft.Opacity = 0.45;
                 _rootBorder.Effect = soft;
             }
 
             _pillClock.Foreground = p.TextPrimary;
             _pillCenter.Foreground = p.TextMuted;
-            _pillRight.Foreground = p.Accent;
+            _pillRight.Foreground = p.Success;
             _pillChevron.Foreground = p.TextMuted;
             _moduleHeaderTitle.Foreground = p.TextPrimary;
+            _headerDate.Foreground = p.TextMuted;
+            _headerDividerLeft.Background = p.Divider;
+            _headerDividerRight.Background = p.Divider;
+            _dockBorder.BorderBrush = p.Divider;
             _statusFooter.Foreground = p.TextMuted;
-            if (_pinBtn != null)
-            {
-                _pinBtn.Content = _ctx.Store.Settings.AlwaysOnTop ? "On Top: ON" : "On Top: OFF";
-                _pinBtn.Foreground = _ctx.Store.Settings.AlwaysOnTop ? p.Accent : p.TextMuted;
-                _pinBtn.Background = p.InputBg;
-                _pinBtn.BorderBrush = _ctx.Store.Settings.AlwaysOnTop ? p.Accent : p.CardBorder;
-            }
-            _companionDot.Fill = p.Accent;
+            _osdPillText.Foreground = p.TextPrimary;
+            _osdPillFill.Background = p.ActiveTileBg;
+            _osdExpText.Foreground = p.TextPrimary;
+            _osdExpFill.Background = p.ActiveTileBg;
+            if (_osdPillTrack.Children.Count > 0 && _osdPillTrack.Children[0] is Border)
+                ((Border)_osdPillTrack.Children[0]).Background = p.TrackBg;
+            if (_osdExpTrack.Children.Count > 0 && _osdExpTrack.Children[0] is Border)
+                ((Border)_osdExpTrack.Children[0]).Background = p.TrackBg;
+            _companionDot.Fill = p.ActiveTileBg;
             _companionDot.Visibility = _ctx.Store.Settings.CompanionEnabled ? Visibility.Visible : Visibility.Collapsed;
 
+            _headerLogoHost.Children.Clear();
+            _headerLogoHost.Children.Add(ThemeManager.BuildBrandBadge(p));
+
+            UpdateHeaderStatus();
+            RebuildHeaderActions();
             UpdateCompanionAnimation();
             RebuildTabs();
             UpdatePillSummary();
             if (_expanded) RenderModule(_activeModule);
             PositionOnMonitor();
+        }
+
+        private void UpdateHeaderStatus()
+        {
+            ThemePalette p = _ctx.Theme;
+            _headerDate.Text = DateTime.Now.ToString("dddd, d MMM");
+            _headerBatteryHost.Children.Clear();
+
+            if (_ctx.SystemSnap != null && _ctx.SystemSnap.HasBattery)
+            {
+                TextBlock pct = new TextBlock
+                {
+                    Text = _ctx.SystemSnap.BatteryPercent + "%",
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = p.TextPrimary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                _headerBatteryHost.Children.Add(pct);
+
+                Border batBody = new Border
+                {
+                    Width = 22,
+                    Height = 12,
+                    CornerRadius = new CornerRadius(3),
+                    Background = _ctx.SystemSnap.IsCharging ? p.Success : p.TrackBg,
+                    BorderBrush = _ctx.SystemSnap.IsCharging ? p.Success : p.IconMuted,
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                if (_ctx.SystemSnap.IsCharging)
+                {
+                    batBody.Child = ThemeManager.VectorIcon("M13,2 L6,13 H12 L11,22 L18,11 H12 Z", System.Windows.Media.Brushes.White, 8, 1, true);
+                }
+                else
+                {
+                    Border fill = new Border
+                    {
+                        Width = Math.Max(2, 18.0 * _ctx.SystemSnap.BatteryPercent / 100.0),
+                        Height = 8,
+                        CornerRadius = new CornerRadius(1.5),
+                        Background = _ctx.SystemSnap.BatteryPercent <= 20 ? p.Danger : p.TextPrimary,
+                        HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                        Margin = new Thickness(1)
+                    };
+                    batBody.Child = fill;
+                }
+                _headerBatteryHost.Children.Add(batBody);
+                _headerBatteryHost.Children.Add(new Border
+                {
+                    Width = 2,
+                    Height = 5,
+                    CornerRadius = new CornerRadius(0, 1, 1, 0),
+                    Background = p.IconMuted,
+                    Margin = new Thickness(1, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            else
+            {
+                _headerBatteryHost.Children.Add(new TextBlock
+                {
+                    Text = "AC Power",
+                    FontSize = 11.5,
+                    Foreground = p.TextMuted,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+        }
+
+        private void RebuildHeaderActions()
+        {
+            ThemePalette p = _ctx.Theme;
+            _headerActionsHost.Children.Clear();
+            _headerActionsHost.Children.Add(ThemeManager.IconBtn(
+                p,
+                ThemeManager.VectorIcon(ThemeManager.IconNoteSmall, p.IconMuted, 15, 1.65),
+                "Quick Notes",
+                delegate { SwitchModule(ModuleId.Notes, true); },
+                false, 30, 8));
+            _headerActionsHost.Children.Add(ThemeManager.IconBtn(
+                p,
+                ThemeManager.VectorIcon(ThemeManager.IconPin, _ctx.Store.Settings.AlwaysOnTop ? p.TextPrimary : p.IconMuted, 15, 1.65),
+                _ctx.Store.Settings.AlwaysOnTop ? "Always on Top: ON (click to unpin)" : "Always on Top: OFF (click to pin)",
+                delegate
+                {
+                    _ctx.Store.Settings.AlwaysOnTop = !_ctx.Store.Settings.AlwaysOnTop;
+                    Topmost = _ctx.Store.Settings.AlwaysOnTop;
+                    ScheduleSave();
+                    ApplyThemeAndShell();
+                },
+                false, 30, 8));
+            _headerActionsHost.Children.Add(ThemeManager.IconBtn(
+                p,
+                ThemeManager.VectorIcon(ThemeManager.GetModulePathData(ModuleId.Settings), p.IconMuted, 15, 1.65),
+                "Settings",
+                delegate { SwitchModule(ModuleId.Settings, true); },
+                _activeModule == ModuleId.Settings, 30, 8));
+            _headerActionsHost.Children.Add(ThemeManager.IconBtn(
+                p,
+                ThemeManager.VectorIcon(ThemeManager.IconClose, p.IconMuted, 14, 1.8),
+                "Collapse notch",
+                delegate
+                {
+                    _suppressAutoExpand = true;
+                    SetExpanded(false);
+                },
+                false, 30, 8));
         }
 
         private void UpdateCompanionAnimation()
@@ -394,27 +606,52 @@ namespace NotchDesk
 
         private void RebuildTabs()
         {
-            _tabStrip.Children.Clear();
+            _dockStrip.Children.Clear();
             ThemePalette p = _ctx.Theme;
-            for (int i = 0; i < ModuleCatalog.All.Length; i++)
+            ModuleId[] dockOrder = new ModuleId[]
             {
-                ModuleMeta meta = ModuleCatalog.All[i];
-                if (!_ctx.Store.Settings.IsModuleEnabled(meta.Id)) continue;
-                bool active = (meta.Id == _activeModule);
-                System.Windows.Controls.Button btn = new System.Windows.Controls.Button();
-                btn.Content = meta.ShortIcon + " " + meta.Label;
-                btn.FontSize = 11.2;
-                btn.Padding = new Thickness(7, 3, 7, 3);
-                btn.Margin = new Thickness(0, 0, 4, 4);
-                btn.Cursor = System.Windows.Input.Cursors.Hand;
-                btn.BorderThickness = new Thickness(1);
-                btn.Background = active ? p.AccentSoft : p.InputBg;
-                btn.BorderBrush = active ? p.Accent : p.CardBorder;
-                btn.Foreground = active ? p.TextPrimary : p.TextMuted;
-                ModuleId target = meta.Id;
-                btn.Click += delegate { SwitchModule(target, false); };
-                _tabStrip.Children.Add(btn);
+                ModuleId.Home, ModuleId.System, ModuleId.Clipboard, ModuleId.Notes, ModuleId.Focus,
+                ModuleId.Files, ModuleId.Weather, ModuleId.Clock, ModuleId.Converter, ModuleId.Links,
+                ModuleId.Banner, ModuleId.ScreenTime, ModuleId.Calendar, ModuleId.Music,
+                ModuleId.AiUsage, ModuleId.Analytics
+            };
+            for (int i = 0; i < dockOrder.Length; i++)
+            {
+                ModuleId id = dockOrder[i];
+                if (!_ctx.Store.Settings.IsModuleEnabled(id)) continue;
+                ModuleMeta meta = ModuleCatalog.Find(id);
+                bool active = (id == _activeModule);
+                UIElement icon = ThemeManager.VectorIcon(
+                    ThemeManager.GetModulePathData(id),
+                    active ? p.ActiveTileFg : p.IconMuted,
+                    14.5,
+                    1.65);
+                ModuleId target = id;
+                _dockStrip.Children.Add(ThemeManager.IconBtn(
+                    p,
+                    icon,
+                    meta.Label,
+                    delegate { SwitchModule(target, false); },
+                    active,
+                    32,
+                    9));
             }
+            _dockStrip.Children.Add(new Border
+            {
+                Width = 1,
+                Height = 16,
+                Background = p.Divider,
+                Margin = new Thickness(6, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            _dockStrip.Children.Add(ThemeManager.IconBtn(
+                p,
+                ThemeManager.VectorIcon(ThemeManager.IconPlus, _activeModule == ModuleId.Settings ? p.ActiveTileFg : p.IconMuted, 14.5, 1.7),
+                "Manage Modules & Settings",
+                delegate { SwitchModule(ModuleId.Settings, false); },
+                _activeModule == ModuleId.Settings,
+                32,
+                9));
         }
 
         private void SwitchModule(ModuleId id, bool forceExpand)
@@ -423,13 +660,15 @@ namespace NotchDesk
             _activeModule = id;
             if (forceExpand && !_expanded) SetExpanded(true);
             RebuildTabs();
+            RebuildHeaderActions();
             RenderModule(id);
         }
 
         private void RenderModule(ModuleId id)
         {
             ModuleMeta meta = ModuleCatalog.Find(id);
-            _moduleHeaderTitle.Text = meta.ShortIcon + "  " + meta.Label;
+            _moduleHeaderTitle.Text = meta.Label;
+            UpdateHeaderStatus();
             UIElement view = BuildModuleView(id);
             _contentHost.Content = view;
             _statusFooter.Text = _ctx.SaveStatus;
@@ -462,9 +701,9 @@ namespace NotchDesk
 
         public int SmokeVerifyAllModules()
         {
-            if (CollapsedWidth != 280 || CollapsedHeight != 32)
+            if (CollapsedWidth != 250 || CollapsedHeight != 28)
                 throw new InvalidOperationException("Unexpected collapsed notch dimensions.");
-            if (ExpandedDefaultWidth != 780 || ExpandedDefaultHeight != 500)
+            if (ExpandedDefaultWidth != 680 || ExpandedDefaultHeight != 268)
                 throw new InvalidOperationException("Unexpected expanded panel dimensions.");
             if (!_ctx.Store.Settings.AutoCollapseOnLeave)
                 throw new InvalidOperationException("Expected AutoCollapseOnLeave enabled by default.");
@@ -494,11 +733,19 @@ namespace NotchDesk
         {
             _expanded = expand;
             _pillChevron.Text = expand ? "\u25B4" : "\u25BE";
+            _pillGrid.Visibility = (!expand && !_osdVisible) ? Visibility.Visible : Visibility.Collapsed;
+            _osdPill.Visibility = (!expand && _osdVisible) ? Visibility.Visible : Visibility.Collapsed;
+            _osdExpandedBar.Visibility = (expand && _osdVisible) ? Visibility.Visible : Visibility.Collapsed;
             _expandedContainer.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            _rootBorder.CornerRadius = expand ? new CornerRadius(0, 0, 26, 26) : new CornerRadius(0, 0, 14, 14);
             if (expand)
             {
+                bool hadWifi = _ctx.SystemSnap.WifiAvailable || !string.IsNullOrEmpty(_ctx.SystemSnap.WifiText);
                 _ctx.SystemSnap = NativeApi.SampleSystem(true);
+                RecordSystemHistory(_ctx.SystemSnap);
+                RebuildHeaderActions();
                 RenderModule(_activeModule);
+                if (!hadWifi) UpdateHeaderStatus();
             }
             PositionOnMonitor();
         }
@@ -527,18 +774,15 @@ namespace NotchDesk
                 double areaWidth = screen.WorkingArea.Width * sx;
                 double areaHeight = screen.WorkingArea.Height * sy;
 
-                double targetW = _expanded ? Math.Min(ExpandedDefaultWidth, Math.Max(420, areaWidth - 24)) : Math.Min(CollapsedWidth, Math.Max(260, areaWidth - 24));
-                double targetH = _expanded ? Math.Min(ExpandedDefaultHeight, Math.Max(320, areaHeight - 16)) : CollapsedHeight;
+                double targetW = _expanded ? Math.Min(ExpandedDefaultWidth, Math.Max(420, areaWidth - 24)) : Math.Min(CollapsedWidth, Math.Max(220, areaWidth - 24));
+                double targetH = _expanded ? Math.Min(ExpandedDefaultHeight, Math.Max(220, areaHeight - 16)) : CollapsedHeight;
 
+                SizeToContent = SizeToContent.Manual;
                 Width = targetW;
+                MaxHeight = targetH;
                 Height = targetH;
                 Left = areaLeft + (screen.Bounds.Width * sx - targetW) / 2.0;
                 Top = areaTop;
-
-                if (_expanded)
-                {
-                    _contentScroll.MaxHeight = Math.Max(160, targetH - 155);
-                }
             }
             catch { }
         }
@@ -563,6 +807,116 @@ namespace NotchDesk
                 _saveTimer.Stop();
                 if (_dirtySave) PersistNow();
             };
+
+            _osdHideTimer = new DispatcherTimer();
+            _osdHideTimer.Interval = TimeSpan.FromMilliseconds(1600);
+            _osdHideTimer.Tick += delegate
+            {
+                _osdHideTimer.Stop();
+                HideOsd();
+            };
+
+            _osdPollTimer = new DispatcherTimer();
+            _osdPollTimer.Interval = TimeSpan.FromMilliseconds(220);
+            _osdPollTimer.Tick += OnOsdPollTick;
+            _osdPollTimer.Start();
+        }
+
+        private void OnOsdPollTick(object sender, EventArgs e)
+        {
+            _osdTick++;
+            int vol;
+            bool muted;
+            bool hasVol = CoreAudioVolume.TryGet(out vol, out muted);
+
+            int bri = _lastOsdBright;
+            bool hasBri = false;
+            if (_brightnessSupported && (_osdTick == 1 || _osdTick % 4 == 0))
+            {
+                hasBri = NativeApi.TryGetBrightnessPercent(out bri);
+                if (!hasBri && _osdTick == 1) _brightnessSupported = false;
+            }
+
+            if (!_osdInit)
+            {
+                if (hasVol) { _lastOsdVol = vol; _lastOsdMuted = muted; }
+                if (hasBri) { _lastOsdBright = bri; }
+                _osdInit = true;
+                return;
+            }
+
+            if (hasVol && (vol != _lastOsdVol || muted != _lastOsdMuted))
+            {
+                _lastOsdVol = vol;
+                _lastOsdMuted = muted;
+                ShowOsd(false, vol, muted);
+                return;
+            }
+
+            if (hasBri && bri != _lastOsdBright)
+            {
+                _lastOsdBright = bri;
+                ShowOsd(true, bri, false);
+            }
+        }
+
+        private void ShowOsd(bool isBrightness, int percent, bool muted)
+        {
+            ThemePalette p = _ctx.Theme;
+            int clamped = Math.Max(0, Math.Min(100, percent));
+            string iconPath = isBrightness ? ThemeManager.IconSun : (muted ? ThemeManager.IconVolumeMute : ThemeManager.IconVolume);
+            string label = (!isBrightness && muted) ? "Mute" : (clamped + "%");
+
+            _osdPillIcon.Children.Clear();
+            _osdPillIcon.Children.Add(ThemeManager.VectorIcon(iconPath, p.TextPrimary, 14, 1.7));
+            _osdPillText.Text = label;
+            double pillTrackW = Math.Max(60, CollapsedWidth - 94);
+            _osdPillFill.Width = (!isBrightness && muted) ? 0 : Math.Round(pillTrackW * clamped / 100.0);
+
+            _osdExpIcon.Children.Clear();
+            _osdExpIcon.Children.Add(ThemeManager.VectorIcon(iconPath, p.TextPrimary, 14, 1.7));
+            _osdExpText.Text = label;
+            double expTrackW = 92;
+            _osdExpFill.Width = (!isBrightness && muted) ? 0 : Math.Round(expTrackW * clamped / 100.0);
+
+            _osdVisible = true;
+            if (_expanded)
+            {
+                _osdExpandedBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _pillGrid.Visibility = Visibility.Collapsed;
+                _osdPill.Visibility = Visibility.Visible;
+            }
+
+            _osdHideTimer.Stop();
+            _osdHideTimer.Start();
+        }
+
+        private void HideOsd()
+        {
+            _osdVisible = false;
+            _osdPill.Visibility = Visibility.Collapsed;
+            _osdExpandedBar.Visibility = Visibility.Collapsed;
+            if (!_expanded) _pillGrid.Visibility = Visibility.Visible;
+        }
+
+        private void RecordSystemHistory(SystemSnapshot s)
+        {
+            if (s == null) return;
+            if (s.CpuAvailable) PushSample(_ctx.CpuHistory, s.CpuPercent);
+            if (s.MemoryAvailable) PushSample(_ctx.RamHistory, s.MemoryPercent);
+            if (s.DiskAvailable) PushSample(_ctx.DiskHistory, s.DiskPercent);
+            if (s.WifiSignalAvailable) PushSample(_ctx.WifiHistory, s.WifiSignalPercent);
+            if (s.HasBattery) PushSample(_ctx.BatteryHistory, s.BatteryPercent);
+        }
+
+        private static void PushSample(List<double> list, double value)
+        {
+            if (list == null) return;
+            list.Add(Math.Max(0, Math.Min(100, value)));
+            while (list.Count > 30) list.RemoveAt(0);
         }
 
         private void OnSecondTick(object sender, EventArgs e)
@@ -589,8 +943,11 @@ namespace NotchDesk
                 {
                     fresh.WifiAvailable = _ctx.SystemSnap.WifiAvailable;
                     fresh.WifiText = _ctx.SystemSnap.WifiText;
+                    fresh.WifiSignalAvailable = _ctx.SystemSnap.WifiSignalAvailable;
+                    fresh.WifiSignalPercent = _ctx.SystemSnap.WifiSignalPercent;
                 }
                 _ctx.SystemSnap = fresh;
+                RecordSystemHistory(fresh);
             }
 
             // Foreground screen time tracking (1s resolution)
@@ -893,6 +1250,8 @@ namespace NotchDesk
             try { if (_tickTimer != null) _tickTimer.Stop(); } catch { }
             try { if (_mediaTimer != null) _mediaTimer.Stop(); } catch { }
             try { if (_saveTimer != null) _saveTimer.Stop(); } catch { }
+            try { if (_osdPollTimer != null) _osdPollTimer.Stop(); } catch { }
+            try { if (_osdHideTimer != null) _osdHideTimer.Stop(); } catch { }
             try { if (_ctx.LanServer != null) _ctx.LanServer.Stop(); } catch { }
             try
             {
