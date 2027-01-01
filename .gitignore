@@ -1,0 +1,11 @@
+build/
+*.exe
+*.pdb
+*.tmp
+*.bak
+data.json
+clipboard_images/
+lan_received/
+.vs/
+bin/
+obj/
