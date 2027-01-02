@@ -12,12 +12,15 @@ namespace NotchDesk
         public static int Main(string[] args)
         {
             bool smokeTest = false;
+            bool isStartupLaunch = false;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
                 {
                     if (string.Equals(args[i], "--smoke-test", StringComparison.OrdinalIgnoreCase))
                         smokeTest = true;
+                    else if (string.Equals(args[i], "--startup", StringComparison.OrdinalIgnoreCase))
+                        isStartupLaunch = true;
                 }
             }
 
@@ -27,8 +30,11 @@ namespace NotchDesk
                 _mutex = new Mutex(true, "Local\\NotchDesk_SingleInstance_v1", out createdNew);
                 if (!createdNew)
                 {
-                    MessageBox.Show("NotchDesk is already running. Check the top edge of your screen or the system tray.",
-                        "NotchDesk", MessageBoxButton.OK, MessageBoxImage.Information);
+                    if (!isStartupLaunch)
+                    {
+                        MessageBox.Show("NotchDesk is already running. Check the top edge of your screen or the system tray.",
+                            "NotchDesk", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
                     return 0;
                 }
             }

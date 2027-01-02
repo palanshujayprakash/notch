@@ -42,6 +42,10 @@ namespace NotchDeskTests
             TestImageTools();
             TestLanServerSecurityAndTransfer();
             TestAiUsageScanner();
+            TestBuddyGreeting();
+            TestLrcParser();
+            TestDownloadsMonitor();
+            TestStartupManager();
             TestWindowsSystemSnapshotNoCrash();
 
             Console.WriteLine(string.Format("TESTS_DONE passed={0} failed={1}", _passed, _failed));
@@ -55,7 +59,18 @@ namespace NotchDeskTests
             Assert(!s.CurrencyOnlineEnabled, "Currency online OFF by default");
             Assert(!s.CalendarSubEnabled, "Calendar ICS subscription OFF by default");
             Assert(!s.AiUsageScanEnabled, "AI folder scanning OFF by default");
+            Assert(!s.LyricsOnlineEnabled, "Online synced lyrics OFF by default");
+            Assert(!s.ShowWindowsNotificationsInNotch, "Windows notification listener OFF by default");
+            Assert(!s.MirrorNotchToWindowsTray, "Tray balloon mirroring OFF by default to prevent duplicates");
+            Assert(s.ShowNotchNotifications, "Notch notifications ON by default");
+            Assert(s.BuddyGreetingEnabled, "Buddy greeting ON by default");
+            Assert(!s.LiquidGlassEnabled, "Liquid Glass OFF by default");
+            Assert(s.LaunchAtStartup, "LaunchAtStartup ON by default");
             Assert(s.AutoCollapseOnLeave, "AutoCollapseOnLeave ON by default");
+            bool hasAnalytics = false;
+            for (int i = 0; i < ModuleCatalog.All.Length; i++)
+                if (ModuleCatalog.All[i].Label == "Analytics") hasAnalytics = true;
+            Assert(!hasAnalytics, "Analytics module removed from navigation catalog");
             Assert(s.FilterSensitiveClipboard, "Sensitive clipboard filter ON by default");
             for (int i = 0; i < s.Connectors.Count; i++)
             {
@@ -195,6 +210,8 @@ namespace NotchDeskTests
         private static void TestLanServerSecurityAndTransfer()
         {
             Assert(LanTransferServer.SanitizeFileName("../../evil.exe") == "evil.exe", "Path traversal stripped");
+            string badSan = LanTransferServer.SanitizeFileName("dir/bad<>:\"|?*.txt");
+            Assert(badSan.IndexOf('<') < 0 && badSan.IndexOf('?') < 0 && badSan.IndexOf(':') < 0 && badSan.EndsWith(".txt"), "Illegal filename chars sanitized without throwing");
             Assert(LanTransferServer.ConstantTimeEquals("123456", "123456"), "ConstantTimeEquals matches");
             Assert(!LanTransferServer.ConstantTimeEquals("123456", "654321"), "ConstantTimeEquals rejects mismatch");
 
@@ -255,12 +272,87 @@ namespace NotchDeskTests
                 File.WriteAllText(Path.Combine(tmp, "session.jsonl"), "{\"event\":\"test\"}\n");
                 AiUsageEntry e = AiUsageScanner.ScanDir("Test Tool", tmp);
                 Assert(e.Found && e.FileCount == 1, "AI scanner counts local jsonl file");
+                Assert(!e.HasLimitPercent, "AI scanner does not invent limit % when absent");
+
+                File.WriteAllText(Path.Combine(tmp, "quota.json"), "{\"quota\":{\"used\":25,\"limit\":100}}");
+                AiUsageEntry e2 = AiUsageScanner.ScanDir("Quota Tool", tmp);
+                Assert(e2.HasLimitPercent && Math.Abs(e2.LimitPercent - 25.0) < 0.01, "AI scanner extracts real local limit %");
+
                 AiUsageEntry miss = AiUsageScanner.ScanDir("Missing", Path.Combine(tmp, "nonexistent"));
                 Assert(!miss.Found, "AI scanner handles missing folder honestly");
             }
             finally
             {
                 if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestBuddyGreeting()
+        {
+            Assert(BuddyGreeting.GetGreeting(new DateTime(2027, 1, 2, 8, 0, 0), "") == "Good morning!", "Morning greeting");
+            Assert(BuddyGreeting.GetGreeting(new DateTime(2027, 1, 2, 14, 0, 0), "Anshu") == "Good afternoon, Anshu!", "Afternoon greeting with name");
+            Assert(BuddyGreeting.GetGreeting(new DateTime(2027, 1, 2, 18, 30, 0), "") == "Good evening!", "Evening greeting");
+            Assert(BuddyGreeting.GetGreeting(new DateTime(2027, 1, 2, 23, 0, 0), "") == "Good night!", "Night greeting");
+            Assert(BuddyGreeting.GetGreeting(new DateTime(2027, 1, 2, 2, 0, 0), "") == "Good night!", "Late night greeting");
+        }
+
+        private static void TestLrcParser()
+        {
+            string lrc = "[00:05.00]First line\n[00:12.50]Second line\n[00:20.00]Third line";
+            List<LyricLine> lines = LrcParser.Parse(lrc);
+            Assert(lines.Count == 3, "LRC parsed 3 lines");
+            Assert(LrcParser.FindActiveIndex(lines, 1.0) == 0, "Active line before first");
+            Assert(LrcParser.FindActiveIndex(lines, 13.0) == 1, "Active line matches second");
+            Assert(LrcParser.FindActiveIndex(lines, 25.0) == 2, "Active line matches third");
+
+            string ct, ca;
+            LrcParser.NormalizeQuery("Slow Monsoon (Official Video) | YouTube", "Ira Vale - Topic", out ct, out ca);
+            Assert(ct == "Slow Monsoon", "CleanTitle strips Official Video and YouTube tail");
+            Assert(ca == "Ira Vale", "CleanArtist strips - Topic suffix");
+
+            LrcParser.NormalizeQuery("Daft Punk - Instant Crush [Official Audio]", "", out ct, out ca);
+            Assert(ca == "Daft Punk" && ct == "Instant Crush", "Splits Artist - Song when artist empty");
+        }
+
+        private static void TestDownloadsMonitor()
+        {
+            string tmp = Path.Combine(Path.GetTempPath(), "NotchDeskDl_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            try
+            {
+                File.WriteAllText(Path.Combine(tmp, "desktop.ini"), "ignore");
+                File.WriteAllText(Path.Combine(tmp, "done.zip"), "1234");
+                System.Threading.Thread.Sleep(25);
+                File.WriteAllText(Path.Combine(tmp, "video.mp4.crdownload"), "123456");
+                DownloadEntry dl = DownloadsMonitor.GetCurrentOrLatest(tmp);
+                Assert(dl != null && dl.IsInProgress && dl.FileName == "video.mp4.crdownload", "Active download prioritized over completed");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestStartupManager()
+        {
+            string testKey = @"Software\NotchDeskTest_" + Guid.NewGuid().ToString("N");
+            string testExe = @"C:\Program Files\NotchDesk\NotchDesk.exe";
+            try
+            {
+                Assert(StartupManager.FormatCommand(testExe) == "\"C:\\Program Files\\NotchDesk\\NotchDesk.exe\" --startup", "Startup command quoted with --startup");
+                Assert(!StartupManager.IsEnabled(testKey, "NotchDesk"), "Test startup key initially absent");
+
+                string err;
+                Assert(StartupManager.SetEnabled(true, testExe, testKey, "NotchDesk", out err), "Enable startup succeeds: " + err);
+                Assert(StartupManager.IsEnabled(testKey, "NotchDesk"), "Startup reported enabled after write");
+                Assert(StartupManager.GetCommand(testKey, "NotchDesk") == StartupManager.FormatCommand(testExe), "Startup command persisted accurately");
+
+                Assert(StartupManager.SetEnabled(false, testExe, testKey, "NotchDesk", out err), "Disable startup succeeds: " + err);
+                Assert(!StartupManager.IsEnabled(testKey, "NotchDesk"), "Startup reported disabled after delete");
+            }
+            finally
+            {
+                try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testKey, false); } catch { }
             }
         }
 

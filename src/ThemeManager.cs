@@ -10,6 +10,7 @@ namespace NotchDesk
     public class ThemePalette
     {
         public bool IsDark;
+        public bool IsGlass;
         public Brush ShellBg;
         public Brush ShellBorder;
         public Brush CardBg;
@@ -36,6 +37,11 @@ namespace NotchDesk
     {
         public static ThemePalette Build(string mode, string accentHex)
         {
+            return Build(mode, accentHex, false);
+        }
+
+        public static ThemePalette Build(string mode, string accentHex, bool liquidGlass)
+        {
             bool dark = true;
             if (string.Equals(mode, "Light", StringComparison.OrdinalIgnoreCase)) dark = false;
             else if (string.Equals(mode, "System", StringComparison.OrdinalIgnoreCase)) dark = !NativeApi.IsSystemLightTheme();
@@ -43,6 +49,7 @@ namespace NotchDesk
             Color accent = ColorFromHex(accentHex, Color.FromRgb(228, 228, 231));
             ThemePalette p = new ThemePalette();
             p.IsDark = dark;
+            p.IsGlass = liquidGlass;
             p.AccentColor = accent;
             p.Accent = Freeze(new SolidColorBrush(accent));
             p.AccentSoft = Freeze(new SolidColorBrush(Color.FromArgb(40, accent.R, accent.G, accent.B)));
@@ -50,7 +57,36 @@ namespace NotchDesk
             p.Success = Freeze(new SolidColorBrush(Color.FromRgb(52, 211, 102)));
             p.Warning = Freeze(new SolidColorBrush(Color.FromRgb(245, 158, 11)));
 
-            if (dark)
+            if (liquidGlass)
+            {
+                LinearGradientBrush glassShell = new LinearGradientBrush(
+                    dark ? Color.FromArgb(172, 26, 28, 40) : Color.FromArgb(190, 245, 248, 255),
+                    dark ? Color.FromArgb(148, 10, 12, 18) : Color.FromArgb(165, 224, 230, 242),
+                    new Point(0, 0), new Point(1, 1));
+                glassShell.Freeze();
+
+                LinearGradientBrush glassBorder = new LinearGradientBrush(
+                    Color.FromArgb(dark ? (byte)125 : (byte)190, 255, 255, 255),
+                    Color.FromArgb(dark ? (byte)45 : (byte)110, 255, 255, 255),
+                    new Point(0, 0), new Point(1, 1));
+                glassBorder.Freeze();
+
+                p.ShellBg = glassShell;
+                p.ShellBorder = glassBorder;
+                p.CardBg = Freeze(new SolidColorBrush(dark ? Color.FromArgb(118, 28, 30, 42) : Color.FromArgb(150, 255, 255, 255)));
+                p.CardBorder = Freeze(new SolidColorBrush(dark ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(140, 255, 255, 255)));
+                p.InputBg = Freeze(new SolidColorBrush(dark ? Color.FromArgb(128, 14, 16, 24) : Color.FromArgb(155, 235, 240, 248)));
+                p.Divider = Freeze(new SolidColorBrush(dark ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(65, 15, 23, 42)));
+                p.TrackBg = Freeze(new SolidColorBrush(dark ? Color.FromArgb(75, 255, 255, 255) : Color.FromArgb(50, 15, 23, 42)));
+                p.TextPrimary = Freeze(new SolidColorBrush(dark ? Color.FromRgb(250, 250, 252) : Color.FromRgb(15, 18, 26)));
+                p.TextMuted = Freeze(new SolidColorBrush(dark ? Color.FromRgb(198, 202, 214) : Color.FromRgb(64, 72, 88)));
+                p.ActiveTileBg = Freeze(new SolidColorBrush(dark ? Color.FromArgb(228, 255, 255, 255) : Color.FromArgb(230, 15, 18, 26)));
+                p.ActiveTileFg = Freeze(new SolidColorBrush(dark ? Color.FromRgb(12, 14, 20) : Color.FromRgb(255, 255, 255)));
+                p.IconMuted = Freeze(new SolidColorBrush(dark ? Color.FromRgb(205, 210, 222) : Color.FromRgb(60, 68, 84)));
+                p.HoverBg = Freeze(new SolidColorBrush(dark ? Color.FromArgb(62, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42)));
+                p.CircleBtnBg = Freeze(new SolidColorBrush(dark ? Color.FromArgb(95, 255, 255, 255) : Color.FromArgb(65, 15, 23, 42)));
+            }
+            else if (dark)
             {
                 p.ShellBg = Freeze(new SolidColorBrush(Color.FromRgb(6, 6, 8)));
                 p.ShellBorder = Freeze(new SolidColorBrush(Color.FromRgb(30, 30, 35)));
@@ -444,7 +480,6 @@ namespace NotchDesk
                 case ModuleId.ScreenTime: return "M5,19 V12 M10,19 V6 M15,19 V10 M20,19 V14";
                 case ModuleId.Calendar: return "M4,6 H20 V20 H4 Z M4,10 H20 M8,3 V6 M16,3 V6";
                 case ModuleId.AiUsage: return "M12,3 L14.2,9.8 L21,12 L14.2,14.2 L12,21 L9.8,14.2 L3,12 L9.8,9.8 Z";
-                case ModuleId.Analytics: return "M4,18 L9,13 L13,16 L20,7 M20,7 H16 M20,7 V11";
                 case ModuleId.Music: return "M9,18 A2.5,2.5 0 1 1 9,13 A2.5,2.5 0 0 1 9,18 Z M19,16 A2.5,2.5 0 1 1 19,11 A2.5,2.5 0 0 1 19,16 Z M11.5,15.5 V5 L21.5,3 V13.5";
                 case ModuleId.Settings: return "M12,8 A4,4 0 1 1 8,12 A4,4 0 0 1 12,8 Z M12,2 V4.5 M12,19.5 V22 M2,12 H4.5 M19.5,12 H22 M5,5 L7,7 M17,17 L19,19 M19,5 L17,7 M7,17 L5,19";
                 default: return "M4,4 H20 V20 H4 Z";
@@ -531,5 +566,48 @@ namespace NotchDesk
         public const string IconVolume = "M11,5 L6,9 H3 V15 H6 L11,19 Z M15.5,8.5 A5,5 0 0 1 15.5,15.5 M18.5,6 A9,9 0 0 1 18.5,18";
         public const string IconVolumeMute = "M11,5 L6,9 H3 V15 H6 L11,19 Z M16,9 L21,15 M21,9 L16,15";
         public const string IconSun = "M12,8 A4,4 0 1 1 8,12 A4,4 0 0 1 12,8 Z M12,2 V4.5 M12,19.5 V22 M2,12 H4.5 M19.5,12 H22 M5,5 L6.8,6.8 M17.2,17.2 L19,19 M19,5 L17.2,6.8 M6.8,17.2 L5,19";
+        public const string IconBell = "M6,16 V11 A6,6 0 0 1 18,11 V16 L20,18 H4 Z M10,20 A2,2 0 0 0 14,20";
+        public const string IconDownload = "M12,3 V15 M7,10 L12,15 L17,10 M5,20 H19";
+
+        // Original minimal geometric smiling buddy badge for greeting toasts.
+        public static UIElement BuildBuddyMini(ThemePalette p)
+        {
+            Border face = new Border
+            {
+                Width = 22,
+                Height = 18,
+                CornerRadius = new CornerRadius(6),
+                Background = p.ActiveTileBg,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new Border { Width = 3, Height = 5, CornerRadius = new CornerRadius(1.5), Background = p.ActiveTileFg, Margin = new Thickness(0, 0, 4, 0) });
+            sp.Children.Add(new Border { Width = 3, Height = 5, CornerRadius = new CornerRadius(1.5), Background = p.ActiveTileFg });
+            face.Child = sp;
+            return face;
+        }
+
+        public static System.Windows.Media.Imaging.BitmapImage DecodeArtwork(string base64)
+        {
+            if (string.IsNullOrEmpty(base64)) return null;
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(base64);
+                using (System.IO.MemoryStream ms = new System.IO.MemoryStream(bytes))
+                {
+                    System.Windows.Media.Imaging.BitmapImage img = new System.Windows.Media.Imaging.BitmapImage();
+                    img.BeginInit();
+                    img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                    img.StreamSource = ms;
+                    img.EndInit();
+                    img.Freeze();
+                    return img;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
     }
 }

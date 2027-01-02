@@ -783,13 +783,67 @@ namespace NotchDesk
             return root;
         }
 
-        // 7. File Tools (Shelf, Image Converter/Resizer, LAN Phone-to-PC Transfer)
+        // 7. File Tools (Current Download, Shelf with drag-out, Image Converter/Resizer, LAN Phone-to-PC Transfer)
         public static UIElement BuildFiles(AppContext ctx)
         {
             ThemePalette p = ctx.Theme;
             StackPanel root = new StackPanel();
 
-            // File shelf
+            // Current / most recent download card (click to open, drag out to another app/folder)
+            DownloadEntry dl = DownloadsMonitor.GetCurrentOrLatest(null);
+            StackPanel dlP = new StackPanel();
+            dlP.Children.Add(ThemeManager.CardHeader(p, ThemeManager.IconDownload, dl != null && dl.IsInProgress ? "DOWNLOADING NOW" : "LATEST DOWNLOAD"));
+            if (dl == null)
+            {
+                dlP.Children.Add(ThemeManager.Muted(p, "No recent download detected in your Downloads folder.", 11));
+            }
+            else
+            {
+                DockPanel dlRow = new DockPanel();
+                StackPanel dlActs = new StackPanel { Orientation = Orientation.Horizontal };
+                dlActs.Children.Add(ThemeManager.ActionBtn(p, "Open", delegate
+                {
+                    if (dl.IsInProgress) { ctx.Notify("Download", "File is still downloading."); return; }
+                    if (File.Exists(dl.FilePath)) { try { Process.Start(dl.FilePath); } catch (Exception ex) { ctx.Notify("Download", ex.Message); } }
+                }, true));
+                dlActs.Children.Add(ThemeManager.ActionBtn(p, "Folder", delegate
+                {
+                    if (File.Exists(dl.FilePath)) { try { Process.Start("explorer.exe", "/select,\"" + dl.FilePath + "\""); } catch { } }
+                }));
+                DockPanel.SetDock(dlActs, Dock.Right);
+                dlRow.Children.Add(dlActs);
+
+                StackPanel dlMeta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand };
+                dlMeta.ToolTip = "Click to open, or drag out to another app or folder";
+                dlMeta.Children.Add(new TextBlock { Text = dl.FileName, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = p.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 360 });
+                dlMeta.Children.Add(ThemeManager.Muted(p, DownloadsMonitor.FormatSize(dl.SizeBytes) + (dl.IsInProgress ? "  •  In progress" : "  •  Ready — drag to copy out"), 10.5));
+                Point dragStart = new Point();
+                dlMeta.PreviewMouseLeftButtonDown += delegate(object s, System.Windows.Input.MouseButtonEventArgs e)
+                {
+                    dragStart = e.GetPosition(null);
+                };
+                dlMeta.MouseMove += delegate(object s, System.Windows.Input.MouseEventArgs e)
+                {
+                    if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || !File.Exists(dl.FilePath)) return;
+                    Point cur = e.GetPosition(null);
+                    if (Math.Abs(cur.X - dragStart.X) > 6 || Math.Abs(cur.Y - dragStart.Y) > 6)
+                    {
+                        try { DragDrop.DoDragDrop(dlMeta, new DataObject(DataFormats.FileDrop, new string[] { dl.FilePath }), DragDropEffects.Copy); } catch { }
+                    }
+                };
+                dlMeta.MouseLeftButtonUp += delegate(object s, System.Windows.Input.MouseButtonEventArgs e)
+                {
+                    if (!dl.IsInProgress && File.Exists(dl.FilePath))
+                    {
+                        try { Process.Start(dl.FilePath); } catch (Exception ex) { ctx.Notify("Download", ex.Message); }
+                    }
+                };
+                dlRow.Children.Add(dlMeta);
+                dlP.Children.Add(dlRow);
+            }
+            root.Children.Add(ThemeManager.Card(p, dlP));
+
+            // File shelf (drag files in AND drag parked files out)
             StackPanel shelf = new StackPanel();
             shelf.AllowDrop = true;
             shelf.Drop += delegate(object s, DragEventArgs e)
@@ -817,7 +871,7 @@ namespace NotchDesk
                     ctx.RefreshCurrentView();
                 }
             }, true));
-            shelfHead.Children.Add(ThemeManager.Title(p, "File Shelf (drag files here)", 12.5));
+            shelfHead.Children.Add(ThemeManager.Title(p, "File Shelf (drag files here or drag out)", 12.5));
             shelf.Children.Add(shelfHead);
 
             if (ctx.Store.FileShelf.Count == 0)
@@ -849,7 +903,21 @@ namespace NotchDesk
                     }));
                     DockPanel.SetDock(acts, Dock.Right);
                     r.Children.Add(acts);
-                    r.Children.Add(ThemeManager.Muted(p, Path.GetFileName(fi.FilePath) + (exists ? "" : " (missing)")));
+                    TextBlock fnTxt = ThemeManager.Muted(p, Path.GetFileName(fi.FilePath) + (exists ? "" : " (missing)"));
+                    fnTxt.Cursor = exists ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
+                    fnTxt.ToolTip = exists ? "Drag out to another app or folder" : "File no longer exists";
+                    Point sPt = new Point();
+                    fnTxt.PreviewMouseLeftButtonDown += delegate(object s, System.Windows.Input.MouseButtonEventArgs e) { sPt = e.GetPosition(null); };
+                    fnTxt.MouseMove += delegate(object s, System.Windows.Input.MouseEventArgs e)
+                    {
+                        if (!exists || e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) return;
+                        Point cur = e.GetPosition(null);
+                        if (Math.Abs(cur.X - sPt.X) > 6 || Math.Abs(cur.Y - sPt.Y) > 6)
+                        {
+                            try { DragDrop.DoDragDrop(fnTxt, new DataObject(DataFormats.FileDrop, new string[] { fi.FilePath }), DragDropEffects.Copy); } catch { }
+                        }
+                    };
+                    r.Children.Add(fnTxt);
                     shelf.Children.Add(r);
                 }
             }

@@ -566,4 +566,115 @@ namespace NotchDesk
             }
         }
     }
+
+    // Per-user Windows startup entry (HKCU\...\Run — no admin rights, Win7-Win11).
+    public static class StartupManager
+    {
+        public const string DefaultRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        public const string ValueName = "NotchDesk";
+
+        public static string FormatCommand(string exePath)
+        {
+            string clean = (exePath ?? "").Trim().Trim('"');
+            return "\"" + clean + "\" --startup";
+        }
+
+        public static string GetCurrentExePath()
+        {
+            try
+            {
+                using (Process p = Process.GetCurrentProcess())
+                {
+                    if (p.MainModule != null && !string.IsNullOrEmpty(p.MainModule.FileName))
+                        return p.MainModule.FileName;
+                }
+            }
+            catch { }
+            return System.Reflection.Assembly.GetExecutingAssembly().Location;
+        }
+
+        public static bool IsEnabled()
+        {
+            return IsEnabled(DefaultRunKeyPath, ValueName);
+        }
+
+        public static bool IsEnabled(string subKeyPath, string valueName)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(subKeyPath, false))
+                {
+                    if (key == null) return false;
+                    string val = key.GetValue(valueName) as string;
+                    return !string.IsNullOrWhiteSpace(val);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string GetCommand(string subKeyPath, string valueName)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(subKeyPath, false))
+                {
+                    if (key == null) return "";
+                    return (key.GetValue(valueName) as string) ?? "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public static bool SetEnabled(bool enabled, out string error)
+        {
+            return SetEnabled(enabled, GetCurrentExePath(), DefaultRunKeyPath, ValueName, out error);
+        }
+
+        public static bool SetEnabled(bool enabled, string exePath, string subKeyPath, string valueName, out string error)
+        {
+            error = "";
+            try
+            {
+                if (enabled)
+                {
+                    if (string.IsNullOrWhiteSpace(exePath))
+                    {
+                        error = "Executable path is unavailable.";
+                        return false;
+                    }
+                    using (RegistryKey key = Registry.CurrentUser.CreateSubKey(subKeyPath))
+                    {
+                        if (key == null)
+                        {
+                            error = "Could not open per-user startup registry key.";
+                            return false;
+                        }
+                        key.SetValue(valueName, FormatCommand(exePath), RegistryValueKind.String);
+                    }
+                }
+                else
+                {
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(subKeyPath, true))
+                    {
+                        if (key != null && key.GetValue(valueName) != null)
+                        {
+                            key.DeleteValue(valueName, false);
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+    }
 }

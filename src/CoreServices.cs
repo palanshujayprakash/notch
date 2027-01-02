@@ -461,7 +461,9 @@ namespace NotchDesk
         public static string SanitizeFileName(string name)
         {
             if (string.IsNullOrEmpty(name)) return "upload.bin";
-            string baseName = Path.GetFileName(name);
+            // Split manually instead of Path.GetFileName, which throws on illegal chars (<>:"|?*) in .NET Framework.
+            int slash = Math.Max(name.LastIndexOf('/'), name.LastIndexOf('\\'));
+            string baseName = (slash >= 0 && slash + 1 < name.Length) ? name.Substring(slash + 1) : name;
             char[] invalid = Path.GetInvalidFileNameChars();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < baseName.Length; i++)
@@ -765,7 +767,21 @@ namespace NotchDesk
                             {
                                 files++;
                                 bytes += fi.Length;
-                                if (ext == ".json" || ext == ".jsonl") jsonLogs++;
+                                if (ext == ".json" || ext == ".jsonl")
+                                {
+                                    jsonLogs++;
+                                    if (!e.HasLimitPercent && ext == ".json" && fi.Length > 0 && fi.Length <= 262144)
+                                    {
+                                        double pct;
+                                        string lbl;
+                                        if (TryExtractLocalLimitPercent(list[i], out pct, out lbl))
+                                        {
+                                            e.HasLimitPercent = true;
+                                            e.LimitPercent = Math.Max(0, Math.Min(100, pct));
+                                            e.LimitLabel = lbl;
+                                        }
+                                    }
+                                }
                             }
                         }
                         catch { }
@@ -794,6 +810,266 @@ namespace NotchDesk
                 e.Summary = "Could not scan: " + ex.Message;
             }
             return e;
+        }
+
+        private static bool TryExtractLocalLimitPercent(string jsonPath, out double percent, out string label)
+        {
+            percent = 0;
+            label = "";
+            try
+            {
+                string raw = File.ReadAllText(jsonPath, Encoding.UTF8);
+                if (raw.IndexOf("limit", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    raw.IndexOf("quota", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    raw.IndexOf("percent", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    raw.IndexOf("utilization", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return false;
+                }
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                object root = ser.DeserializeObject(raw);
+                Dictionary<string, object> dict = root as Dictionary<string, object>;
+                if (dict == null) return false;
+                return FindLimitInDict(dict, Path.GetFileName(jsonPath), 0, out percent, out label);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool FindLimitInDict(Dictionary<string, object> d, string sourceName, int depth, out double percent, out string label)
+        {
+            percent = 0;
+            label = "";
+            if (d == null || depth > 4) return false;
+
+            double used = -1, limit = -1;
+            foreach (KeyValuePair<string, object> kv in d)
+            {
+                string k = (kv.Key ?? "").ToLowerInvariant();
+                double num;
+                if (TryToDouble(kv.Value, out num))
+                {
+                    if ((k == "usage_percent" || k == "used_percent" || k == "utilization" || k == "quota_percent") && num >= 0 && num <= 100)
+                    {
+                        percent = num;
+                        label = string.Format("{0:0}% used (from {1})", percent, sourceName);
+                        return true;
+                    }
+                    if (k == "used" || k == "usage" || k == "requests_used" || k == "tokens_used") used = num;
+                    if (k == "limit" || k == "quota" || k == "max" || k == "requests_limit" || k == "tokens_limit") limit = num;
+                }
+            }
+            if (used >= 0 && limit > 0)
+            {
+                percent = Math.Max(0, Math.Min(100, used * 100.0 / limit));
+                label = string.Format(CultureInfo.InvariantCulture, "{0:0.##} / {1:0.##} ({2:0}% from {3})", used, limit, percent, sourceName);
+                return true;
+            }
+            foreach (KeyValuePair<string, object> kv in d)
+            {
+                Dictionary<string, object> child = kv.Value as Dictionary<string, object>;
+                if (child != null && FindLimitInDict(child, sourceName, depth + 1, out percent, out label))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool TryToDouble(object o, out double val)
+        {
+            val = 0;
+            if (o == null || o is bool || o is string) return false;
+            try
+            {
+                val = Convert.ToDouble(o, CultureInfo.InvariantCulture);
+                return !double.IsNaN(val) && !double.IsInfinity(val);
+            }
+            catch { return false; }
+        }
+    }
+
+    public static class BuddyGreeting
+    {
+        public static string GetGreeting(DateTime localNow, string userName)
+        {
+            int h = localNow.Hour;
+            string prefix;
+            if (h >= 5 && h < 12) prefix = "Good morning";
+            else if (h >= 12 && h < 17) prefix = "Good afternoon";
+            else if (h >= 17 && h < 21) prefix = "Good evening";
+            else prefix = "Good night";
+
+            string clean = (userName ?? "").Trim();
+            return string.IsNullOrEmpty(clean) ? (prefix + "!") : (prefix + ", " + clean + "!");
+        }
+    }
+
+    public static class LrcParser
+    {
+        private static readonly Regex TagRegex = new Regex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled);
+
+        public static List<LyricLine> Parse(string lrcText)
+        {
+            List<LyricLine> list = new List<LyricLine>();
+            if (string.IsNullOrEmpty(lrcText)) return list;
+            string[] lines = lrcText.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string raw = lines[i];
+                MatchCollection matches = TagRegex.Matches(raw);
+                if (matches.Count == 0) continue;
+                string text = TagRegex.Replace(raw, "").Trim();
+                if (text.Length == 0) continue;
+                for (int m = 0; m < matches.Count; m++)
+                {
+                    Match mt = matches[m];
+                    int min, sec;
+                    if (!int.TryParse(mt.Groups[1].Value, out min)) continue;
+                    if (!int.TryParse(mt.Groups[2].Value, out sec)) continue;
+                    double frac = 0;
+                    if (mt.Groups[3].Success)
+                    {
+                        string fs = mt.Groups[3].Value;
+                        int fv;
+                        if (int.TryParse(fs, out fv))
+                        {
+                            frac = fs.Length == 1 ? fv / 10.0 : (fs.Length == 2 ? fv / 100.0 : fv / 1000.0);
+                        }
+                    }
+                    list.Add(new LyricLine(min * 60 + sec + frac, text));
+                }
+            }
+            list.Sort(delegate(LyricLine a, LyricLine b) { return a.TimeSeconds.CompareTo(b.TimeSeconds); });
+            return list;
+        }
+
+        public static int FindActiveIndex(List<LyricLine> lines, double positionSeconds)
+        {
+            if (lines == null || lines.Count == 0) return -1;
+            int idx = 0;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].TimeSeconds <= positionSeconds + 0.15) idx = i;
+                else break;
+            }
+            return idx;
+        }
+
+        private static readonly Regex NoiseBrackets = new Regex(@"\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?(?:\s*video)?|visualizer|hd|4k)|lyric(?:s)?(?:\s*video)?|audio|visualizer|hd|4k|explicit|clean|remaster(?:ed)?(?:\s*\d{4})?)[\)\]]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex NoiseTail = new Regex(@"\s*[\|\-]\s*(?:youtube|youtube\s*music|spotify|soundcloud|apple\s*music|official\s*(?:video|audio))\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        public static string CleanTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return "";
+            string t = NoiseBrackets.Replace(title, "");
+            t = NoiseTail.Replace(t, "");
+            return t.Trim();
+        }
+
+        public static string CleanArtist(string artist)
+        {
+            if (string.IsNullOrEmpty(artist)) return "";
+            string a = artist.Trim();
+            if (a.EndsWith("- Topic", StringComparison.OrdinalIgnoreCase))
+                a = a.Substring(0, a.Length - 7).Trim();
+            a = NoiseTail.Replace(a, "");
+            return a.Trim();
+        }
+
+        public static void NormalizeQuery(string rawTitle, string rawArtist, out string title, out string artist)
+        {
+            title = CleanTitle(rawTitle);
+            artist = CleanArtist(rawArtist);
+            if (string.IsNullOrEmpty(artist))
+            {
+                int sep = title.IndexOf(" - ", StringComparison.Ordinal);
+                if (sep > 0 && sep + 3 < title.Length)
+                {
+                    artist = CleanArtist(title.Substring(0, sep));
+                    title = CleanTitle(title.Substring(sep + 3));
+                }
+            }
+        }
+    }
+
+    public static class DownloadsMonitor
+    {
+        private static readonly string[] PartialExts = new string[] { ".crdownload", ".part", ".opdownload", ".download", ".tmp" };
+
+        public static DownloadEntry GetCurrentOrLatest(string customDir)
+        {
+            try
+            {
+                string dir = customDir;
+                if (string.IsNullOrEmpty(dir))
+                {
+                    string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    dir = Path.Combine(home, "Downloads");
+                }
+                if (!Directory.Exists(dir)) return null;
+
+                FileInfo bestPartial = null;
+                FileInfo bestDone = null;
+                string[] files = Directory.GetFiles(dir);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    try
+                    {
+                        FileInfo fi = new FileInfo(files[i]);
+                        if ((fi.Attributes & FileAttributes.Hidden) == FileAttributes.Hidden ||
+                            (fi.Attributes & FileAttributes.System) == FileAttributes.System)
+                            continue;
+                        string name = fi.Name;
+                        if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase) || name.StartsWith("~$"))
+                            continue;
+
+                        string ext = fi.Extension.ToLowerInvariant();
+                        bool isPartial = false;
+                        for (int j = 0; j < PartialExts.Length; j++)
+                        {
+                            if (ext == PartialExts[j]) { isPartial = true; break; }
+                        }
+                        if (isPartial)
+                        {
+                            if (bestPartial == null || fi.LastWriteTimeUtc > bestPartial.LastWriteTimeUtc)
+                                bestPartial = fi;
+                        }
+                        else
+                        {
+                            if (bestDone == null || fi.LastWriteTimeUtc > bestDone.LastWriteTimeUtc)
+                                bestDone = fi;
+                        }
+                    }
+                    catch { }
+                }
+
+                FileInfo pick = (bestPartial != null && (DateTime.UtcNow - bestPartial.LastWriteTimeUtc).TotalMinutes < 30)
+                    ? bestPartial
+                    : bestDone;
+                if (pick == null) return null;
+
+                return new DownloadEntry
+                {
+                    FilePath = pick.FullName,
+                    FileName = pick.Name,
+                    SizeBytes = pick.Length,
+                    IsInProgress = (pick == bestPartial),
+                    ModifiedLocal = pick.LastWriteTime
+                };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static string FormatSize(long bytes)
+        {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1024 * 1024) return string.Format("{0:0.0} KB", bytes / 1024.0);
+            if (bytes < 1024L * 1024L * 1024L) return string.Format("{0:0.0} MB", bytes / (1024.0 * 1024.0));
+            return string.Format("{0:0.00} GB", bytes / (1024.0 * 1024.0 * 1024.0));
         }
     }
 
@@ -988,6 +1264,86 @@ namespace NotchDesk
             return list;
         }
 
+        public static List<LyricLine> FetchSyncedLyrics(string title, string artist, double durationSeconds, out string error)
+        {
+            error = "";
+            List<LyricLine> empty = new List<LyricLine>();
+            string qTitle, qArtist;
+            LrcParser.NormalizeQuery(title, artist, out qTitle, out qArtist);
+            if (string.IsNullOrEmpty(qTitle)) { error = "Lyrics unavailable"; return empty; }
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            // 1. Try exact match (/api/get)
+            try
+            {
+                StringBuilder url = new StringBuilder("https://lrclib.net/api/get?track_name=");
+                url.Append(Uri.EscapeDataString(qTitle));
+                if (!string.IsNullOrEmpty(qArtist))
+                    url.Append("&artist_name=").Append(Uri.EscapeDataString(qArtist));
+                if (durationSeconds > 1)
+                    url.Append("&duration=").Append(((int)Math.Round(durationSeconds)).ToString(CultureInfo.InvariantCulture));
+
+                string raw = HttpGet(url.ToString(), null, 6000);
+                Dictionary<string, object> obj = ser.Deserialize<Dictionary<string, object>>(raw);
+                List<LyricLine> parsed = ExtractSyncedFromObj(obj);
+                if (parsed.Count > 0) return parsed;
+            }
+            catch { }
+
+            // 2. Fall back to fuzzy search (/api/search) choosing best synced match closest in duration
+            try
+            {
+                StringBuilder sUrl = new StringBuilder("https://lrclib.net/api/search?track_name=");
+                sUrl.Append(Uri.EscapeDataString(qTitle));
+                if (!string.IsNullOrEmpty(qArtist))
+                    sUrl.Append("&artist_name=").Append(Uri.EscapeDataString(qArtist));
+
+                string raw = HttpGet(sUrl.ToString(), null, 7000);
+                System.Collections.ArrayList arr = ser.Deserialize<System.Collections.ArrayList>(raw);
+                if (arr != null && arr.Count > 0)
+                {
+                    Dictionary<string, object> best = null;
+                    double bestDiff = double.MaxValue;
+                    for (int i = 0; i < arr.Count; i++)
+                    {
+                        Dictionary<string, object> cand = arr[i] as Dictionary<string, object>;
+                        if (cand == null) continue;
+                        string synced = cand.ContainsKey("syncedLyrics") && cand["syncedLyrics"] != null ? Convert.ToString(cand["syncedLyrics"]) : "";
+                        if (string.IsNullOrEmpty(synced)) continue;
+                        double diff = 0;
+                        if (durationSeconds > 1 && cand.ContainsKey("duration") && cand["duration"] != null)
+                        {
+                            double cd;
+                            if (double.TryParse(Convert.ToString(cand["duration"], CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out cd))
+                                diff = Math.Abs(cd - durationSeconds);
+                        }
+                        if (best == null || diff < bestDiff)
+                        {
+                            best = cand;
+                            bestDiff = diff;
+                        }
+                    }
+                    if (best != null)
+                    {
+                        List<LyricLine> parsed = ExtractSyncedFromObj(best);
+                        if (parsed.Count > 0) return parsed;
+                    }
+                }
+            }
+            catch { }
+
+            error = "Lyrics unavailable";
+            return empty;
+        }
+
+        private static List<LyricLine> ExtractSyncedFromObj(Dictionary<string, object> obj)
+        {
+            if (obj == null || !obj.ContainsKey("syncedLyrics") || obj["syncedLyrics"] == null)
+                return new List<LyricLine>();
+            string synced = Convert.ToString(obj["syncedLyrics"]);
+            return string.IsNullOrEmpty(synced) ? new List<LyricLine>() : LrcParser.Parse(synced);
+        }
+
         public static string FetchConnectorMetric(ConnectorConfig cfg, out string error)
         {
             error = "";
@@ -1066,12 +1422,106 @@ namespace NotchDesk
         }
     }
 
-    // Optional Win10+ SMTC media metadata bridge (gracefully degrades on Win7/8 or when unavailable).
+    // Persistent Win10+ SMTC media worker: fast polling, artwork extraction, live timeline + seek, graceful fallback.
     public static class MediaTracker
     {
-        private static int _busy;
+        private static readonly object _procLock = new object();
+        private static Process _worker;
+        private static StreamWriter _stdin;
+        private static StreamReader _stdout;
+        private static int _pollBusy;
 
-        public static void PollAsync(bool enabled, Action<MediaSnapshot> callback)
+        private const string WorkerScript =
+            "try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; " +
+            "$asTaskG = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; " +
+            "$asTaskAct = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]; " +
+            "Function Await($op,$rt){ $t=$asTaskG.MakeGenericMethod($rt).Invoke($null,@($op)); $t.Wait(2000)|Out-Null; return $t.Result }; " +
+            "Function PickSession($m){ $all=$m.GetSessions(); foreach($x in $all){ try{ if($x.GetPlaybackInfo().PlaybackStatus -eq 'Playing'){ return $x } }catch{} }; $c=$m.GetCurrentSession(); if($null -ne $c){ return $c }; foreach($x in $all){ return $x }; return $null }; " +
+            "$mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]); " +
+            "[Console]::Out.WriteLine('READY'); [Console]::Out.Flush(); " +
+            "while(($cmd=[Console]::In.ReadLine()) -ne $null){ " +
+            "if($cmd -eq 'EXIT'){ break }; " +
+            "try { " +
+            "$s = PickSession $mgr; " +
+            "if($null -eq $s){ [Console]::Out.WriteLine('NONE'); [Console]::Out.Flush(); continue }; " +
+            "if($cmd -eq 'POLL'){ " +
+            "$info = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]); " +
+            "$pb = $s.GetPlaybackInfo(); $tl = $s.GetTimelineProperties(); " +
+            "$dur = [Math]::Max(0, ($tl.EndTime - $tl.StartTime).TotalSeconds); " +
+            "$pos = [Math]::Max(0, ($tl.Position - $tl.StartTime).TotalSeconds); " +
+            "if($pb.PlaybackStatus -eq 'Playing' -and $tl.LastUpdatedTime.Year -gt 1970){ $pos = $pos + ([DateTimeOffset]::UtcNow - $tl.LastUpdatedTime).TotalSeconds }; " +
+            "if($dur -gt 0 -and $pos -gt $dur){ $pos = $dur }; " +
+            "$t = ($info.Title -replace '[|\\r\\n]',' '); $a = ($info.Artist -replace '[|\\r\\n]',' '); $al = ($info.AlbumTitle -replace '[|\\r\\n]',' '); " +
+            "$pStr = $pos.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture); $dStr = $dur.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture); " +
+            "$hasArt = if($null -ne $info.Thumbnail){ '1' } else { '0' }; " +
+            "[Console]::Out.WriteLine('OK|' + $t + '|' + $a + '|' + $pb.PlaybackStatus + '|' + $pStr + '|' + $dStr + '|' + $al + '|' + $hasArt); " +
+            "} elseif($cmd -eq 'ART'){ " +
+            "$info = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]); " +
+            "if($null -eq $info.Thumbnail){ [Console]::Out.WriteLine('NOART'); } else { " +
+            "$st = Await ($info.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]); " +
+            "$net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st); " +
+            "$ms = New-Object System.IO.MemoryStream; $net.CopyTo($ms); $bytes = $ms.ToArray(); $net.Dispose(); $ms.Dispose(); " +
+            "if($bytes.Length -gt 0 -and $bytes.Length -le 450000){ [Console]::Out.WriteLine('ART|' + [Convert]::ToBase64String($bytes)) } else { [Console]::Out.WriteLine('NOART') } } " +
+            "} elseif($cmd -eq 'PLAYPAUSE'){ Await ($s.TryTogglePlayPauseAsync()) ([bool]) | Out-Null; [Console]::Out.WriteLine('ACK') " +
+            "} elseif($cmd -eq 'NEXT'){ Await ($s.TrySkipNextAsync()) ([bool]) | Out-Null; [Console]::Out.WriteLine('ACK') " +
+            "} elseif($cmd -eq 'PREV'){ Await ($s.TrySkipPreviousAsync()) ([bool]) | Out-Null; [Console]::Out.WriteLine('ACK') " +
+            "} elseif($cmd.StartsWith('SEEK ')){ " +
+            "$sec = [double]::Parse($cmd.Substring(5), [System.Globalization.CultureInfo]::InvariantCulture); " +
+            "$tl = $s.GetTimelineProperties(); $ticks = $tl.StartTime.Ticks + [long]($sec * 10000000); " +
+            "Await ($s.TryChangePlaybackPositionAsync($ticks)) ([bool]) | Out-Null; [Console]::Out.WriteLine('ACK') " +
+            "} else { [Console]::Out.WriteLine('ERR') } " +
+            "} catch { [Console]::Out.WriteLine('ERR') }; [Console]::Out.Flush() } } catch { [Console]::Out.WriteLine('FATAL'); [Console]::Out.Flush() }";
+
+        private static bool EnsureWorker()
+        {
+            if (Environment.OSVersion.Version.Major < 10) return false;
+            try
+            {
+                if (_worker != null && !_worker.HasExited) return true;
+                ShutdownInternal();
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -Command \"" + WorkerScript.Replace("\"", "\\\"") + "\"");
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                _worker = Process.Start(psi);
+                _stdin = _worker.StandardInput;
+                _stdout = _worker.StandardOutput;
+                string ready = _stdout.ReadLine();
+                if (ready != "READY")
+                {
+                    ShutdownInternal();
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                ShutdownInternal();
+                return false;
+            }
+        }
+
+        private static string SendRawLocked(string cmd)
+        {
+            if (!EnsureWorker()) return "UNAVAIL";
+            try
+            {
+                _stdin.WriteLine(cmd);
+                _stdin.Flush();
+                string line = _stdout.ReadLine();
+                return line ?? "ERR";
+            }
+            catch
+            {
+                ShutdownInternal();
+                return "ERR";
+            }
+        }
+
+        public static void PollAsync(bool enabled, bool fetchArtwork, Action<MediaSnapshot> callback)
         {
             if (!enabled)
             {
@@ -1083,36 +1533,20 @@ namespace NotchDesk
             if (Environment.OSVersion.Version.Major < 10)
             {
                 MediaSnapshot oldOs = new MediaSnapshot();
-                oldOs.Note = "Track titles/artwork need Windows 10+. Playback buttons still work.";
+                oldOs.Note = "Track titles/artwork/seek need Windows 10+. Playback buttons still work.";
                 callback(oldOs);
                 return;
             }
-            if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
+            if (Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 MediaSnapshot snap = new MediaSnapshot();
                 try
                 {
-                    string script =
-                        "try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; " +
-                        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; " +
-                        "Function Await($op,$rt){ $t=$asTaskGeneric.MakeGenericMethod($rt).Invoke($null,@($op)); $t.Wait(2000)|Out-Null; return $t.Result }; " +
-                        "$mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]); " +
-                        "$s = $mgr.GetCurrentSession(); if($null -eq $s){ Write-Output 'NONE'; exit }; " +
-                        "$info = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]); " +
-                        "$pb = $s.GetPlaybackInfo(); " +
-                        "Write-Output ('OK|' + ($info.Title -replace '[|\\r\\n]',' ') + '|' + ($info.Artist -replace '[|\\r\\n]',' ') + '|' + $pb.PlaybackStatus) } catch { Write-Output 'ERR' }";
-
-                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -Command \"" + script.Replace("\"", "\\\"") + "\"");
-                    psi.CreateNoWindow = true;
-                    psi.UseShellExecute = false;
-                    psi.RedirectStandardOutput = true;
-                    psi.RedirectStandardError = true;
-                    using (Process p = Process.Start(psi))
+                    lock (_procLock)
                     {
-                        string output = p.StandardOutput.ReadToEnd().Trim();
-                        p.WaitForExit(3500);
+                        string output = SendRawLocked("POLL");
                         if (output.StartsWith("OK|"))
                         {
                             string[] parts = output.Split('|');
@@ -1120,6 +1554,24 @@ namespace NotchDesk
                             snap.Title = parts.Length > 1 ? parts[1].Trim() : "";
                             snap.Artist = parts.Length > 2 ? parts[2].Trim() : "";
                             snap.Status = parts.Length > 3 ? parts[3].Trim() : "";
+                            double pos, dur;
+                            if (parts.Length > 5 &&
+                                double.TryParse(parts[4], NumberStyles.Float, CultureInfo.InvariantCulture, out pos) &&
+                                double.TryParse(parts[5], NumberStyles.Float, CultureInfo.InvariantCulture, out dur) &&
+                                dur > 0)
+                            {
+                                snap.HasTimeline = true;
+                                snap.PositionSeconds = Math.Max(0, Math.Min(dur, pos));
+                                snap.DurationSeconds = dur;
+                                snap.SampledUtc = DateTime.UtcNow;
+                            }
+                            bool hasArt = parts.Length > 7 && parts[7].Trim() == "1";
+                            if (fetchArtwork && hasArt)
+                            {
+                                string artLine = SendRawLocked("ART");
+                                if (artLine.StartsWith("ART|"))
+                                    snap.ArtworkBase64 = artLine.Substring(4).Trim();
+                            }
                         }
                         else if (output == "NONE")
                         {
@@ -1137,9 +1589,150 @@ namespace NotchDesk
                 }
                 finally
                 {
-                    Interlocked.Exchange(ref _busy, 0);
+                    Interlocked.Exchange(ref _pollBusy, 0);
                 }
                 callback(snap);
+            });
+        }
+
+        public static void SendCommandAsync(string smtcCmd, byte fallbackVk)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = false;
+                if (Environment.OSVersion.Version.Major >= 10)
+                {
+                    lock (_procLock)
+                    {
+                        string resp = SendRawLocked(smtcCmd);
+                        if (resp == "ACK") ok = true;
+                    }
+                }
+                if (!ok && fallbackVk != 0)
+                {
+                    NativeApi.SendKeyTap(fallbackVk);
+                }
+            });
+        }
+
+        public static void SeekAsync(double targetSeconds)
+        {
+            if (Environment.OSVersion.Version.Major < 10) return;
+            double clamped = Math.Max(0, targetSeconds);
+            string cmd = "SEEK " + clamped.ToString("0.0", CultureInfo.InvariantCulture);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                lock (_procLock)
+                {
+                    SendRawLocked(cmd);
+                }
+            });
+        }
+
+        public static void Shutdown()
+        {
+            lock (_procLock)
+            {
+                ShutdownInternal();
+            }
+        }
+
+        private static void ShutdownInternal()
+        {
+            try
+            {
+                if (_stdin != null) { _stdin.WriteLine("EXIT"); _stdin.Flush(); }
+            }
+            catch { }
+            try { if (_worker != null && !_worker.HasExited) _worker.Kill(); } catch { }
+            try { if (_worker != null) _worker.Dispose(); } catch { }
+            _worker = null;
+            _stdin = null;
+            _stdout = null;
+        }
+    }
+
+    // Optional Win10/11 UserNotificationListener bridge (honest degradation when unpackaged access is denied or on Win7/8).
+    public static class WindowsNotificationBridge
+    {
+        private static int _busy;
+
+        public static void PollAsync(bool enabled, Action<List<NotchNotificationItem>, string> callback)
+        {
+            if (!enabled) return;
+            if (Environment.OSVersion.Version.Major < 10)
+            {
+                callback(new List<NotchNotificationItem>(), "Windows notification mirroring requires Windows 10+.");
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<NotchNotificationItem> items = new List<NotchNotificationItem>();
+                string status = "";
+                try
+                {
+                    string script =
+                        "try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; " +
+                        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; " +
+                        "Function Await($op,$rt){ $t=$asTaskGeneric.MakeGenericMethod($rt).Invoke($null,@($op)); $t.Wait(2000)|Out-Null; return $t.Result }; " +
+                        "$l = [Windows.UI.Notifications.Management.UserNotificationListener,Windows.UI.Notifications.Management,ContentType=WindowsRuntime]::Current; " +
+                        "$acc = Await ($l.RequestAccessAsync()) ([Windows.UI.Notifications.Management.UserNotificationListenerAccessStatus]); " +
+                        "if($acc -ne 'Allowed'){ Write-Output ('DENIED|' + $acc); exit }; " +
+                        "$list = Await ($l.GetNotificationsAsync([Windows.UI.Notifications.NotificationKinds]::Toast)) ([System.Collections.Generic.IReadOnlyList[Windows.UI.Notifications.UserNotification]]); " +
+                        "foreach($n in ($list | Select-Object -Last 5)){ " +
+                        "$app = $n.AppInfo.DisplayInfo.DisplayName -replace '[|\\r\\n]',' '; " +
+                        "$txt = ($n.Notification.Visual.GetBinding('ToastGeneric').GetTextElements() | ForEach-Object { $_.Text }) -join ' - '; " +
+                        "$txt = $txt -replace '[|\\r\\n]',' '; " +
+                        "Write-Output ('ITEM|' + $n.Id + '|' + $app + '|' + $txt) } } catch { Write-Output 'UNAVAIL' }";
+
+                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -Command \"" + script.Replace("\"", "\\\"") + "\"");
+                    psi.CreateNoWindow = true;
+                    psi.UseShellExecute = false;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (Process p = Process.Start(psi))
+                    {
+                        string output = p.StandardOutput.ReadToEnd().Trim();
+                        p.WaitForExit(3500);
+                        if (output.StartsWith("DENIED|"))
+                        {
+                            status = "Windows blocked notification access (" + output.Substring(7).Trim() + "). Grant permission in Windows Settings -> Privacy -> Notifications.";
+                        }
+                        else if (output == "UNAVAIL")
+                        {
+                            status = "Windows notification listener unavailable for unpackaged desktop build on this Windows version.";
+                        }
+                        else
+                        {
+                            string[] lines = output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                            for (int i = 0; i < lines.Length; i++)
+                            {
+                                if (!lines[i].StartsWith("ITEM|")) continue;
+                                string[] parts = lines[i].Split('|');
+                                if (parts.Length < 4) continue;
+                                items.Add(new NotchNotificationItem
+                                {
+                                    Id = "win_" + parts[1].Trim(),
+                                    Kind = "win",
+                                    Title = string.IsNullOrEmpty(parts[2].Trim()) ? "Windows" : parts[2].Trim(),
+                                    Detail = parts[3].Trim()
+                                });
+                            }
+                            status = "Listening for Windows notifications.";
+                        }
+                    }
+                }
+                catch
+                {
+                    status = "Could not query Windows notifications.";
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _busy, 0);
+                }
+                callback(items, status);
             });
         }
     }

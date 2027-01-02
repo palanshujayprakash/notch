@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Media;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Forms;
@@ -36,12 +37,18 @@ namespace NotchDesk
         public DateTime CurrencyUpdatedLocal;
         public List<AiUsageEntry> AiEntries;
         public string SaveStatus;
+        public string WinNotifStatus;
+        public string LyricsTrackKey;
+        public string ArtworkTrackKey;
+        public BitmapImage ArtworkImage;
+        public bool MusicSeeking;
         public Action RefreshCurrentView;
         public Action RebuildShell;
         public Action<ModuleId> Navigate;
         public Action SaveNow;
         public Action SaveSoon;
         public Action<string, string> Notify;
+        public Action<string, string, string> Toast;
         public Func<MainWindow> GetWindow;
     }
 
@@ -56,6 +63,11 @@ namespace NotchDesk
         private DispatcherTimer _saveTimer;
         private DispatcherTimer _osdPollTimer;
         private DispatcherTimer _osdHideTimer;
+        private DispatcherTimer _toastHideTimer;
+        private DispatcherTimer _winNotifTimer;
+        private DispatcherTimer _greetingTimer;
+        private HashSet<string> _seenWinNotifIds = new HashSet<string>();
+        private bool _toastVisible;
         private bool _osdInit;
         private int _osdTick;
         private int _lastOsdVol = -1;
@@ -67,14 +79,25 @@ namespace NotchDesk
         private bool _expanded;
         private bool _suppressAutoExpand;
         private bool _shellVisible = true;
+        private bool _isExiting;
+        private bool _cleanedUp;
+        private bool _shownTrayHint;
         private ModuleId _activeModule = ModuleId.Home;
         private int _tickCount;
         private int _lastClipboardHash;
         private string _lastClipboardText = "";
 
         private Border _rootBorder;
-        private StackPanel _rootStack;
+        private Grid _rootStack;
         private Grid _pillGrid;
+        private Grid _toastPill;
+        private StackPanel _toastPillIcon;
+        private TextBlock _toastPillTitle;
+        private TextBlock _toastPillDetail;
+        private Grid _toastExpandedBar;
+        private StackPanel _toastExpIcon;
+        private TextBlock _toastExpTitle;
+        private TextBlock _toastExpDetail;
         private Grid _osdPill;
         private StackPanel _osdPillIcon;
         private Border _osdPillFill;
@@ -86,6 +109,7 @@ namespace NotchDesk
         private Grid _osdExpTrack;
         private TextBlock _osdExpText;
         private Ellipse _companionDot;
+        private Border _pillArt;
         private TextBlock _pillClock;
         private TextBlock _pillCenter;
         private TextBlock _pillRight;
@@ -132,6 +156,8 @@ namespace NotchDesk
             _ctx.CurrencyRates = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             _ctx.AiEntries = new List<AiUsageEntry>();
             _ctx.SaveStatus = "Local storage ready";
+            _ctx.WinNotifStatus = "Off by default (Windows 10/11 only).";
+            _ctx.LyricsTrackKey = "";
 
             string shelfDir = System.IO.Path.Combine(_ctx.Storage.RootDir, "lan_received");
             _ctx.LanServer = new LanTransferServer(
@@ -154,6 +180,7 @@ namespace NotchDesk
             _ctx.SaveNow = delegate { PersistNow(); };
             _ctx.SaveSoon = delegate { ScheduleSave(); };
             _ctx.Notify = delegate(string t, string m) { ShowNotification(t, m); };
+            _ctx.Toast = delegate(string k, string t, string d) { ShowNotchToast(k, t, d); };
             _ctx.GetWindow = delegate { return this; };
 
             ConfigureWindow();
@@ -163,10 +190,29 @@ namespace NotchDesk
 
             if (!smokeTest)
             {
+                string startupErr;
+                if (!StartupManager.SetEnabled(_ctx.Store.Settings.LaunchAtStartup, out startupErr))
+                {
+                    _ctx.SaveStatus = "Startup entry error: " + startupErr;
+                }
                 SetupTrayIcon();
                 SetupTimers();
                 SourceInitialized += OnSourceInitialized;
-                Closing += delegate { Cleanup(); };
+                System.Windows.Application.Current.SessionEnding += delegate
+                {
+                    _isExiting = true;
+                    Cleanup();
+                };
+                Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+                {
+                    if (!_isExiting)
+                    {
+                        e.Cancel = true;
+                        HideToTray();
+                        return;
+                    }
+                    Cleanup();
+                };
             }
         }
 
@@ -236,7 +282,7 @@ namespace NotchDesk
             _rootBorder.Margin = new Thickness(4, 0, 4, 4);
             _rootBorder.ClipToBounds = false;
 
-            _rootStack = new StackPanel();
+            _rootStack = new Grid();
 
             // Collapsed notch pill header
             _pillGrid = new Grid();
@@ -251,8 +297,10 @@ namespace NotchDesk
 
             StackPanel leftPill = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _companionDot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+            _pillArt = new Border { Width = 16, Height = 16, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 5, 0), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
             _pillClock = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             leftPill.Children.Add(_companionDot);
+            leftPill.Children.Add(_pillArt);
             leftPill.Children.Add(_pillClock);
             Grid.SetColumn(leftPill, 0);
             _pillGrid.Children.Add(leftPill);
@@ -277,6 +325,41 @@ namespace NotchDesk
             _pillGrid.Children.Add(rightPill);
 
             _rootStack.Children.Add(_pillGrid);
+
+            // Compact notch notification toast (matches reference: icon + bold title + muted detail + dismiss)
+            _toastPill = new Grid();
+            _toastPill.Height = CollapsedHeight - 5;
+            _toastPill.Margin = new Thickness(9, 0, 7, 0);
+            _toastPill.Visibility = Visibility.Collapsed;
+            _toastPill.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _toastPill.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _toastPill.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _toastPillIcon = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
+            Grid.SetColumn(_toastPillIcon, 0);
+            _toastPill.Children.Add(_toastPillIcon);
+            StackPanel toastTextCol = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = System.Windows.HorizontalAlignment.Center };
+            _toastPillTitle = new TextBlock { FontSize = 11, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 100 };
+            _toastPillDetail = new TextBlock { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 88 };
+            toastTextCol.Children.Add(_toastPillTitle);
+            toastTextCol.Children.Add(_toastPillDetail);
+            Grid.SetColumn(toastTextCol, 1);
+            _toastPill.Children.Add(toastTextCol);
+            System.Windows.Controls.Button toastClose = new System.Windows.Controls.Button
+            {
+                Content = "\u2715",
+                FontSize = 9.5,
+                Background = System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(4, 0, 2, 0),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Dismiss notification"
+            };
+            toastClose.Foreground = System.Windows.Media.Brushes.Gray;
+            toastClose.Click += delegate { HideNotchToast(); };
+            Grid.SetColumn(toastClose, 2);
+            _toastPill.Children.Add(toastClose);
+            _rootStack.Children.Add(_toastPill);
 
             // Temporary Volume / Brightness OSD inside collapsed notch pill
             _osdPill = new Grid();
@@ -305,13 +388,14 @@ namespace NotchDesk
             _osdPill.Children.Add(_osdPillText);
             _rootStack.Children.Add(_osdPill);
 
-            // Expanded panel body
+            // Expanded panel body (Grid root constrains height so dock stays pinned at bottom on every tab)
             _expandedContainer = new Grid();
             _expandedContainer.Visibility = Visibility.Collapsed;
             _expandedContainer.Margin = new Thickness(14, 10, 14, 11);
-            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // top header
-            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // content
-            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // bottom icon dock
+            _expandedContainer.VerticalAlignment = VerticalAlignment.Stretch;
+            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) }); // fixed top header
+            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // scrollable content
+            _expandedContainer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(50) }); // fixed bottom icon dock
 
             // Single-row clean header bar
             _headerBar = new Grid { Margin = new Thickness(2, 0, 2, 10) };
@@ -360,6 +444,46 @@ namespace NotchDesk
             Grid.SetColumn(_osdExpandedBar, 1);
             _headerBar.Children.Add(_osdExpandedBar);
 
+            // Compact inline notification toast in expanded header center (zero panel resizing)
+            _toastExpandedBar = new Grid
+            {
+                Visibility = Visibility.Collapsed,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(8, 0, 8, 0),
+                MaxWidth = 225
+            };
+            _toastExpandedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _toastExpandedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _toastExpandedBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _toastExpIcon = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+            Grid.SetColumn(_toastExpIcon, 0);
+            _toastExpandedBar.Children.Add(_toastExpIcon);
+            StackPanel expTxt = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _toastExpTitle = new TextBlock { FontSize = 11, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 95 };
+            _toastExpDetail = new TextBlock { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 85 };
+            expTxt.Children.Add(_toastExpTitle);
+            expTxt.Children.Add(_toastExpDetail);
+            Grid.SetColumn(expTxt, 1);
+            _toastExpandedBar.Children.Add(expTxt);
+            System.Windows.Controls.Button toastExpClose = new System.Windows.Controls.Button
+            {
+                Content = "\u2715",
+                FontSize = 9.5,
+                Background = System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(5, 0, 0, 0),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Dismiss notification"
+            };
+            toastExpClose.Foreground = System.Windows.Media.Brushes.Gray;
+            toastExpClose.Click += delegate { HideNotchToast(); };
+            Grid.SetColumn(toastExpClose, 2);
+            _toastExpandedBar.Children.Add(toastExpClose);
+            Grid.SetColumn(_toastExpandedBar, 1);
+            _headerBar.Children.Add(_toastExpandedBar);
+
             StackPanel headerRight = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _headerBatteryHost = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _headerDividerRight = new Border { Width = 1, Height = 16, Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -377,23 +501,27 @@ namespace NotchDesk
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 Content = _contentHost,
                 Padding = new Thickness(0, 0, 2, 0)
             };
             Grid.SetRow(_contentScroll, 1);
             _expandedContainer.Children.Add(_contentScroll);
 
-            // Bottom icon navigation dock
+            // Bottom icon navigation dock (pinned to exact fixed height & position across all tabs)
             _dockBorder = new Border
             {
                 BorderThickness = new Thickness(0, 1, 0, 0),
                 Margin = new Thickness(0, 9, 0, 0),
-                Padding = new Thickness(0, 8, 0, 0)
+                Padding = new Thickness(0, 8, 0, 0),
+                Height = 41,
+                VerticalAlignment = VerticalAlignment.Bottom
             };
             ScrollViewer dockScroll = new ScrollViewer
             {
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalAlignment = VerticalAlignment.Center
             };
             _dockStrip = new StackPanel
             {
@@ -419,15 +547,29 @@ namespace NotchDesk
 
         private void ApplyThemeAndShell()
         {
-            _ctx.Theme = ThemeManager.Build(_ctx.Store.Settings.ThemeMode, _ctx.Store.Settings.AccentHex);
+            _ctx.Theme = ThemeManager.Build(_ctx.Store.Settings.ThemeMode, _ctx.Store.Settings.AccentHex, _ctx.Store.Settings.LiquidGlassEnabled);
             ThemePalette p = _ctx.Theme;
             Topmost = _ctx.Store.Settings.AlwaysOnTop;
 
             _rootBorder.Background = p.ShellBg;
             _rootBorder.CornerRadius = _expanded ? new CornerRadius(0, 0, 26, 26) : new CornerRadius(0, 0, 14, 14);
-            _rootBorder.BorderBrush = _ctx.Store.Settings.EdgeLighting ? p.Accent : p.ShellBorder;
+            _rootBorder.BorderBrush = p.IsGlass ? p.ShellBorder : (_ctx.Store.Settings.EdgeLighting ? p.Accent : p.ShellBorder);
 
-            if (_ctx.Store.Settings.EdgeLighting)
+            if (p.IsGlass)
+            {
+                DropShadowEffect glassShadow = new DropShadowEffect();
+                glassShadow.Color = Colors.Black;
+                glassShadow.BlurRadius = 20;
+                glassShadow.ShadowDepth = 4;
+                glassShadow.Opacity = p.IsDark ? 0.42 : 0.22;
+                _rootBorder.Effect = glassShadow;
+                if (!_smokeTest)
+                {
+                    DoubleAnimation fade = new DoubleAnimation(0.76, 1.0, TimeSpan.FromMilliseconds(220));
+                    _rootBorder.BeginAnimation(OpacityProperty, fade);
+                }
+            }
+            else if (_ctx.Store.Settings.EdgeLighting)
             {
                 DropShadowEffect glow = new DropShadowEffect();
                 glow.Color = p.AccentColor;
@@ -445,6 +587,11 @@ namespace NotchDesk
                 soft.Opacity = 0.45;
                 _rootBorder.Effect = soft;
             }
+
+            _toastPillTitle.Foreground = p.TextPrimary;
+            _toastPillDetail.Foreground = p.TextMuted;
+            _toastExpTitle.Foreground = p.TextPrimary;
+            _toastExpDetail.Foreground = p.TextMuted;
 
             _pillClock.Foreground = p.TextPrimary;
             _pillCenter.Foreground = p.TextMuted;
@@ -579,12 +726,8 @@ namespace NotchDesk
             _headerActionsHost.Children.Add(ThemeManager.IconBtn(
                 p,
                 ThemeManager.VectorIcon(ThemeManager.IconClose, p.IconMuted, 14, 1.8),
-                "Collapse notch",
-                delegate
-                {
-                    _suppressAutoExpand = true;
-                    SetExpanded(false);
-                },
+                "Hide to system tray (keeps running)",
+                delegate { HideToTray(); },
                 false, 30, 8));
         }
 
@@ -613,7 +756,7 @@ namespace NotchDesk
                 ModuleId.Home, ModuleId.System, ModuleId.Clipboard, ModuleId.Notes, ModuleId.Focus,
                 ModuleId.Files, ModuleId.Weather, ModuleId.Clock, ModuleId.Converter, ModuleId.Links,
                 ModuleId.Banner, ModuleId.ScreenTime, ModuleId.Calendar, ModuleId.Music,
-                ModuleId.AiUsage, ModuleId.Analytics
+                ModuleId.AiUsage
             };
             for (int i = 0; i < dockOrder.Length; i++)
             {
@@ -692,7 +835,6 @@ namespace NotchDesk
                 case ModuleId.System: return ModulesB.BuildSystem(_ctx);
                 case ModuleId.Banner: return ModulesB.BuildBanner(_ctx);
                 case ModuleId.AiUsage: return ModulesB.BuildAiUsage(_ctx);
-                case ModuleId.Analytics: return ModulesB.BuildAnalytics(_ctx);
                 case ModuleId.Music: return ModulesB.BuildMusic(_ctx);
                 case ModuleId.Settings: return ModulesB.BuildSettings(_ctx);
                 default: return ModulesA.BuildHome(_ctx);
@@ -707,6 +849,8 @@ namespace NotchDesk
                 throw new InvalidOperationException("Unexpected expanded panel dimensions.");
             if (!_ctx.Store.Settings.AutoCollapseOnLeave)
                 throw new InvalidOperationException("Expected AutoCollapseOnLeave enabled by default.");
+            if (_expandedContainer.RowDefinitions[2].Height.Value != 50 || _dockBorder.Height != 41)
+                throw new InvalidOperationException("Bottom icon dock height must remain fixed.");
             int count = 0;
             for (int i = 0; i < ModuleCatalog.All.Length; i++)
             {
@@ -733,7 +877,9 @@ namespace NotchDesk
         {
             _expanded = expand;
             _pillChevron.Text = expand ? "\u25B4" : "\u25BE";
-            _pillGrid.Visibility = (!expand && !_osdVisible) ? Visibility.Visible : Visibility.Collapsed;
+            _pillGrid.Visibility = (!expand && !_osdVisible && !_toastVisible) ? Visibility.Visible : Visibility.Collapsed;
+            _toastPill.Visibility = (!expand && !_osdVisible && _toastVisible) ? Visibility.Visible : Visibility.Collapsed;
+            _toastExpandedBar.Visibility = (expand && !_osdVisible && _toastVisible) ? Visibility.Visible : Visibility.Collapsed;
             _osdPill.Visibility = (!expand && _osdVisible) ? Visibility.Visible : Visibility.Collapsed;
             _osdExpandedBar.Visibility = (expand && _osdVisible) ? Visibility.Visible : Visibility.Collapsed;
             _expandedContainer.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
@@ -795,7 +941,7 @@ namespace NotchDesk
             _tickTimer.Start();
 
             _mediaTimer = new DispatcherTimer();
-            _mediaTimer.Interval = TimeSpan.FromSeconds(5);
+            _mediaTimer.Interval = TimeSpan.FromSeconds(2);
             _mediaTimer.Tick += delegate { PollMediaIfNeeded(); };
             _mediaTimer.Start();
             PollMediaIfNeeded();
@@ -820,6 +966,114 @@ namespace NotchDesk
             _osdPollTimer.Interval = TimeSpan.FromMilliseconds(220);
             _osdPollTimer.Tick += OnOsdPollTick;
             _osdPollTimer.Start();
+
+            _toastHideTimer = new DispatcherTimer();
+            _toastHideTimer.Interval = TimeSpan.FromMilliseconds(3800);
+            _toastHideTimer.Tick += delegate
+            {
+                _toastHideTimer.Stop();
+                HideNotchToast();
+            };
+
+            _winNotifTimer = new DispatcherTimer();
+            _winNotifTimer.Interval = TimeSpan.FromSeconds(8);
+            _winNotifTimer.Tick += delegate { PollWindowsNotifications(); };
+            _winNotifTimer.Start();
+
+            _greetingTimer = new DispatcherTimer();
+            _greetingTimer.Interval = TimeSpan.FromMilliseconds(750);
+            _greetingTimer.Tick += delegate
+            {
+                _greetingTimer.Stop();
+                if (_ctx.Store.Settings.BuddyGreetingEnabled && _ctx.Store.Settings.ShowNotchNotifications)
+                {
+                    string greet = BuddyGreeting.GetGreeting(DateTime.Now, _ctx.Store.Settings.BuddyUserName);
+                    ShowNotchToast("buddy", greet, "");
+                }
+            };
+            _greetingTimer.Start();
+        }
+
+        private void PollWindowsNotifications()
+        {
+            if (!_ctx.Store.Settings.ShowWindowsNotificationsInNotch || !_ctx.Store.Settings.ShowNotchNotifications) return;
+            WindowsNotificationBridge.PollAsync(true, delegate(List<NotchNotificationItem> list, string status)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _ctx.WinNotifStatus = status;
+                    if (list == null || list.Count == 0) return;
+                    // Seed existing notifications on very first poll to avoid spamming old history.
+                    bool firstSeed = (_seenWinNotifIds.Count == 0);
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        NotchNotificationItem n = list[i];
+                        if (_seenWinNotifIds.Contains(n.Id)) continue;
+                        _seenWinNotifIds.Add(n.Id);
+                        if (!firstSeed) ShowNotchToast("win", n.Title, n.Detail);
+                    }
+                    if (_seenWinNotifIds.Count > 200) _seenWinNotifIds.Clear();
+                }));
+            });
+        }
+
+        private void ShowNotchToast(string kind, string title, string detail)
+        {
+            if (!_ctx.Store.Settings.ShowNotchNotifications) return;
+            ThemePalette p = _ctx.Theme;
+            UIElement iconEl = BuildToastIcon(p, kind);
+            _toastPillIcon.Children.Clear();
+            _toastPillIcon.Children.Add(iconEl);
+            _toastPillTitle.Text = title ?? "";
+            _toastPillDetail.Text = string.IsNullOrEmpty(detail) ? "" : ("· " + detail);
+            _toastPillDetail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
+
+            _toastExpIcon.Children.Clear();
+            _toastExpIcon.Children.Add(BuildToastIcon(p, kind));
+            _toastExpTitle.Text = title ?? "";
+            _toastExpDetail.Text = string.IsNullOrEmpty(detail) ? "" : ("· " + detail);
+            _toastExpDetail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
+
+            _toastVisible = true;
+            if (!_osdVisible)
+            {
+                if (_expanded)
+                {
+                    _toastExpandedBar.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    _pillGrid.Visibility = Visibility.Collapsed;
+                    _toastPill.Visibility = Visibility.Visible;
+                }
+                if (!_smokeTest)
+                {
+                    DoubleAnimation fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(180));
+                    (_expanded ? (UIElement)_toastExpandedBar : _toastPill).BeginAnimation(OpacityProperty, fade);
+                }
+            }
+            if (_toastHideTimer != null)
+            {
+                _toastHideTimer.Stop();
+                _toastHideTimer.Start();
+            }
+        }
+
+        private UIElement BuildToastIcon(ThemePalette p, string kind)
+        {
+            if (kind == "buddy") return ThemeManager.BuildBuddyMini(p);
+            if (kind == "clip") return ThemeManager.VectorIcon(ThemeManager.GetModulePathData(ModuleId.Clipboard), p.TextPrimary, 14, 1.65);
+            if (kind == "file") return ThemeManager.VectorIcon(ThemeManager.IconDownload, p.TextPrimary, 14, 1.65);
+            if (kind == "timer") return ThemeManager.VectorIcon(ThemeManager.GetModulePathData(ModuleId.Focus), p.TextPrimary, 14, 1.65);
+            return ThemeManager.VectorIcon(ThemeManager.IconBell, p.TextPrimary, 14, 1.65);
+        }
+
+        private void HideNotchToast()
+        {
+            _toastVisible = false;
+            _toastPill.Visibility = Visibility.Collapsed;
+            _toastExpandedBar.Visibility = Visibility.Collapsed;
+            if (!_expanded && !_osdVisible) _pillGrid.Visibility = Visibility.Visible;
         }
 
         private void OnOsdPollTick(object sender, EventArgs e)
@@ -882,11 +1136,13 @@ namespace NotchDesk
             _osdVisible = true;
             if (_expanded)
             {
+                _toastExpandedBar.Visibility = Visibility.Collapsed;
                 _osdExpandedBar.Visibility = Visibility.Visible;
             }
             else
             {
                 _pillGrid.Visibility = Visibility.Collapsed;
+                _toastPill.Visibility = Visibility.Collapsed;
                 _osdPill.Visibility = Visibility.Visible;
             }
 
@@ -899,7 +1155,15 @@ namespace NotchDesk
             _osdVisible = false;
             _osdPill.Visibility = Visibility.Collapsed;
             _osdExpandedBar.Visibility = Visibility.Collapsed;
-            if (!_expanded) _pillGrid.Visibility = Visibility.Visible;
+            if (_expanded)
+            {
+                if (_toastVisible) _toastExpandedBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                if (_toastVisible) _toastPill.Visibility = Visibility.Visible;
+                else _pillGrid.Visibility = Visibility.Visible;
+            }
         }
 
         private void RecordSystemHistory(SystemSnapshot s)
@@ -967,9 +1231,9 @@ namespace NotchDesk
             // Live refresh only lightweight live views while expanded
             if (_expanded)
             {
-                if (_activeModule == ModuleId.Clock || _activeModule == ModuleId.Focus)
+                if (_activeModule == ModuleId.Clock || _activeModule == ModuleId.Focus || (_activeModule == ModuleId.Music && _ctx.Media != null && _ctx.Media.MetadataAvailable))
                 {
-                    if (_tickCount % 1 == 0 && (_activeModule == ModuleId.Clock || _ctx.Timer.Running))
+                    if (_activeModule == ModuleId.Clock || _ctx.Timer.Running || (_activeModule == ModuleId.Music && !_ctx.MusicSeeking && _ctx.Media.HasTimeline))
                         RenderModule(_activeModule);
                 }
                 else if (_activeModule == ModuleId.System && _tickCount % 2 == 0)
@@ -1029,12 +1293,67 @@ namespace NotchDesk
         private void PollMediaIfNeeded()
         {
             if (!_ctx.Store.Settings.IsModuleEnabled(ModuleId.Music) && !_ctx.Store.Settings.IsModuleEnabled(ModuleId.Home)) return;
-            MediaTracker.PollAsync(_ctx.Store.Settings.SmtcMediaEnabled, delegate(MediaSnapshot snap)
+            bool needArt = (_ctx.Media == null || !_ctx.Media.MetadataAvailable || _ctx.ArtworkTrackKey != _ctx.LyricsTrackKey || string.IsNullOrEmpty(_ctx.Media.ArtworkBase64));
+            MediaTracker.PollAsync(_ctx.Store.Settings.SmtcMediaEnabled, needArt, delegate(MediaSnapshot snap)
             {
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
+                    string key = (snap.Title ?? "") + "|" + (snap.Artist ?? "");
+                    bool sameTrack = (snap.MetadataAvailable && !string.IsNullOrEmpty(snap.Title) && key == _ctx.LyricsTrackKey && _ctx.Media != null);
+                    if (sameTrack)
+                    {
+                        snap.SyncedLyrics = _ctx.Media.SyncedLyrics;
+                        snap.LyricsStatus = _ctx.Media.LyricsStatus;
+                        if (string.IsNullOrEmpty(snap.ArtworkBase64))
+                            snap.ArtworkBase64 = _ctx.Media.ArtworkBase64;
+                        else
+                        {
+                            _ctx.ArtworkImage = ThemeManager.DecodeArtwork(snap.ArtworkBase64);
+                            _ctx.ArtworkTrackKey = key;
+                        }
+                    }
+                    else if (snap.MetadataAvailable && !string.IsNullOrEmpty(snap.Title))
+                    {
+                        _ctx.LyricsTrackKey = key;
+                        _ctx.ArtworkTrackKey = !string.IsNullOrEmpty(snap.ArtworkBase64) ? key : "";
+                        _ctx.ArtworkImage = ThemeManager.DecodeArtwork(snap.ArtworkBase64);
+
+                        if (_ctx.Store.Settings.LyricsOnlineEnabled)
+                        {
+                            snap.LyricsStatus = "Looking up lyrics...";
+                            string qt = snap.Title;
+                            string qa = snap.Artist;
+                            double qd = snap.DurationSeconds;
+                            string qk = key;
+                            ThreadPool.QueueUserWorkItem(delegate
+                            {
+                                string err;
+                                List<LyricLine> lines = NetworkClients.FetchSyncedLyrics(qt, qa, qd, out err);
+                                Dispatcher.BeginInvoke(new Action(delegate
+                                {
+                                    if (_ctx.LyricsTrackKey != qk || _ctx.Media == null) return;
+                                    _ctx.Media.SyncedLyrics = lines;
+                                    _ctx.Media.LyricsStatus = string.IsNullOrEmpty(err) ? "Synced via LRCLIB" : "Lyrics unavailable";
+                                    if (_expanded && _activeModule == ModuleId.Music && !_ctx.MusicSeeking) RenderModule(ModuleId.Music);
+                                    UpdatePillSummary();
+                                }));
+                            });
+                        }
+                        else
+                        {
+                            snap.LyricsStatus = "Lyrics unavailable (online LRCLIB lookup is off)";
+                        }
+                    }
+                    else
+                    {
+                        _ctx.LyricsTrackKey = "";
+                        _ctx.ArtworkTrackKey = "";
+                        _ctx.ArtworkImage = null;
+                    }
                     _ctx.Media = snap;
                     UpdatePillSummary();
+                    if (_expanded && _activeModule == ModuleId.Music && !_ctx.MusicSeeking && !sameTrack)
+                        RenderModule(ModuleId.Music);
                 }));
             });
         }
@@ -1044,6 +1363,21 @@ namespace NotchDesk
             string fmt = _ctx.Store.Settings.Use24HourClock ? "HH:mm" : "h:mm tt";
             _pillClock.Text = DateTime.Now.ToString(fmt);
 
+            bool mediaPlaying = _ctx.Media != null && _ctx.Media.MetadataAvailable && !string.IsNullOrEmpty(_ctx.Media.Title) &&
+                                string.Equals(_ctx.Media.Status, "Playing", StringComparison.OrdinalIgnoreCase);
+
+            if (mediaPlaying && _ctx.ArtworkImage != null)
+            {
+                _pillArt.Background = new ImageBrush(_ctx.ArtworkImage) { Stretch = Stretch.UniformToFill };
+                _pillArt.Visibility = Visibility.Visible;
+                _companionDot.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                _pillArt.Visibility = Visibility.Collapsed;
+                _companionDot.Visibility = _ctx.Store.Settings.CompanionEnabled ? Visibility.Visible : Visibility.Collapsed;
+            }
+
             string center = "";
             if (!string.IsNullOrEmpty(_ctx.Store.Settings.BannerMessage))
             {
@@ -1052,6 +1386,19 @@ namespace NotchDesk
             else if (_ctx.Timer.Running)
             {
                 center = _ctx.Timer.Phase + " " + _ctx.Timer.FormatDisplay();
+            }
+            else if (mediaPlaying)
+            {
+                if (_ctx.Media.SyncedLyrics != null && _ctx.Media.SyncedLyrics.Count > 0 && _ctx.Media.HasTimeline)
+                {
+                    double pos = _ctx.Media.PositionSeconds + Math.Max(0, (DateTime.UtcNow - _ctx.Media.SampledUtc).TotalSeconds);
+                    int li = LrcParser.FindActiveIndex(_ctx.Media.SyncedLyrics, pos);
+                    center = li >= 0 ? _ctx.Media.SyncedLyrics[li].Text : ("\u266B " + _ctx.Media.Title);
+                }
+                else
+                {
+                    center = "\u266B " + _ctx.Media.Title;
+                }
             }
             else if (_ctx.Media != null && _ctx.Media.MetadataAvailable && !string.IsNullOrEmpty(_ctx.Media.Title))
             {
@@ -1125,6 +1472,7 @@ namespace NotchDesk
                     _ctx.Store.Clipboard.Insert(0, item);
                     TrimClipboard();
                     ScheduleSave();
+                    ShowNotchToast("clip", "Copied", item.Kind == "link" ? "Link" : "Text");
                     if (_expanded && _activeModule == ModuleId.Clipboard) RenderModule(ModuleId.Clipboard);
                 }
                 else if (System.Windows.Clipboard.ContainsImage())
@@ -1151,6 +1499,7 @@ namespace NotchDesk
                     _ctx.Store.Clipboard.Insert(0, item);
                     TrimClipboard();
                     ScheduleSave();
+                    ShowNotchToast("clip", "Copied", "Image");
                     if (_expanded && _activeModule == ModuleId.Clipboard) RenderModule(ModuleId.Clipboard);
                 }
             }
@@ -1198,20 +1547,53 @@ namespace NotchDesk
             if (_statusFooter != null) _statusFooter.Text = _ctx.SaveStatus;
         }
 
+        private void HideToTray()
+        {
+            _suppressAutoExpand = true;
+            SetExpanded(false);
+            _shellVisible = false;
+            Visibility = Visibility.Hidden;
+            if (!_shownTrayHint)
+            {
+                _shownTrayHint = true;
+                ShowNotification("NotchDesk", "Still running in the system tray. Double-click the tray icon to reopen, or right-click → Exit NotchDesk to quit.");
+            }
+        }
+
+        private void ShowFromTray(bool expand)
+        {
+            _suppressAutoExpand = false;
+            _shellVisible = true;
+            Visibility = Visibility.Visible;
+            PositionOnMonitor();
+            if (expand)
+            {
+                SetExpanded(true);
+            }
+        }
+
         private void SetupTrayIcon()
         {
             _trayIcon = new NotifyIcon();
             _trayIcon.Text = "NotchDesk (Free Local Notch)";
             _trayIcon.Icon = SystemIcons.Application;
             _trayIcon.Visible = true;
-            _trayIcon.DoubleClick += delegate { ToggleExpanded(); };
+            _trayIcon.DoubleClick += delegate
+            {
+                if (!_shellVisible) ShowFromTray(true);
+                else ToggleExpanded();
+            };
 
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add("Expand / Collapse", null, delegate { ToggleExpanded(); });
-            menu.Items.Add("Show / Hide Notch", null, delegate
+            ToolStripItem toggleVisItem = menu.Items.Add("Hide Notch", null, delegate
             {
-                _shellVisible = !_shellVisible;
-                Visibility = _shellVisible ? Visibility.Visible : Visibility.Hidden;
+                if (_shellVisible) HideToTray();
+                else ShowFromTray(false);
+            });
+            menu.Items.Add("Expand / Collapse", null, delegate
+            {
+                if (!_shellVisible) ShowFromTray(true);
+                else ToggleExpanded();
             });
             menu.Items.Add("Toggle Always on Top", null, delegate
             {
@@ -1225,19 +1607,36 @@ namespace NotchDesk
                 ScheduleSave();
                 ApplyThemeAndShell();
             });
-            menu.Items.Add("Settings", null, delegate { SwitchModule(ModuleId.Settings, true); });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Quit NotchDesk", null, delegate
+            menu.Items.Add("Settings", null, delegate
             {
+                if (!_shellVisible) ShowFromTray(true);
+                SwitchModule(ModuleId.Settings, true);
+            });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit NotchDesk", null, delegate
+            {
+                _isExiting = true;
                 Cleanup();
                 System.Windows.Application.Current.Shutdown();
             });
+            menu.Opening += delegate
+            {
+                toggleVisItem.Text = _shellVisible ? "Hide Notch" : "Show Notch";
+            };
             _trayIcon.ContextMenuStrip = menu;
         }
 
         private void ShowNotification(string title, string message)
         {
-            if (_trayIcon != null && _trayIcon.Visible)
+            if (_ctx.Store.Settings.ShowNotchNotifications)
+            {
+                string kind = "info";
+                if ((title ?? "").IndexOf("Timer", StringComparison.OrdinalIgnoreCase) >= 0) kind = "timer";
+                else if ((title ?? "").IndexOf("File", StringComparison.OrdinalIgnoreCase) >= 0) kind = "file";
+                else if ((title ?? "").IndexOf("Clipboard", StringComparison.OrdinalIgnoreCase) >= 0) kind = "clip";
+                ShowNotchToast(kind, title, message);
+            }
+            if (_ctx.Store.Settings.MirrorNotchToWindowsTray && _trayIcon != null && _trayIcon.Visible)
             {
                 try { _trayIcon.ShowBalloonTip(3500, title, message, ToolTipIcon.Info); } catch { }
             }
@@ -1247,12 +1646,18 @@ namespace NotchDesk
 
         public void Cleanup()
         {
+            if (_cleanedUp) return;
+            _cleanedUp = true;
             try { if (_tickTimer != null) _tickTimer.Stop(); } catch { }
             try { if (_mediaTimer != null) _mediaTimer.Stop(); } catch { }
             try { if (_saveTimer != null) _saveTimer.Stop(); } catch { }
             try { if (_osdPollTimer != null) _osdPollTimer.Stop(); } catch { }
             try { if (_osdHideTimer != null) _osdHideTimer.Stop(); } catch { }
+            try { if (_toastHideTimer != null) _toastHideTimer.Stop(); } catch { }
+            try { if (_winNotifTimer != null) _winNotifTimer.Stop(); } catch { }
+            try { if (_greetingTimer != null) _greetingTimer.Stop(); } catch { }
             try { if (_ctx.LanServer != null) _ctx.LanServer.Stop(); } catch { }
+            try { MediaTracker.Shutdown(); } catch { }
             try
             {
                 if (_hwndSource != null)

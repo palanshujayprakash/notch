@@ -19,7 +19,6 @@ namespace NotchDesk
         System,
         Banner,
         AiUsage,
-        Analytics,
         Music,
         Settings
     }
@@ -58,7 +57,6 @@ namespace NotchDesk
             new ModuleMeta(ModuleId.System, "System", "\u2699", true),
             new ModuleMeta(ModuleId.Banner, "Banner", "\u2691", true),
             new ModuleMeta(ModuleId.AiUsage, "AI Usage", "\u2726", true),
-            new ModuleMeta(ModuleId.Analytics, "Analytics", "\u25B2", true),
             new ModuleMeta(ModuleId.Music, "Music", "\u266B", true),
             new ModuleMeta(ModuleId.Settings, "Settings", "\u2630", false)
         };
@@ -76,13 +74,21 @@ namespace NotchDesk
     public class AppSettings
     {
         public bool AlwaysOnTop { get; set; }
+        public bool LaunchAtStartup { get; set; }
         public string ThemeMode { get; set; } // "System", "Dark", "Light"
         public int MonitorIndex { get; set; }
         public bool Use24HourClock { get; set; }
         public string TempUnit { get; set; } // "C" or "F"
         public bool EdgeLighting { get; set; }
+        public bool LiquidGlassEnabled { get; set; }
         public string AccentHex { get; set; }
         public bool CompanionEnabled { get; set; }
+        public bool BuddyGreetingEnabled { get; set; }
+        public string BuddyUserName { get; set; }
+        public bool ShowNotchNotifications { get; set; }
+        public bool MirrorNotchToWindowsTray { get; set; }
+        public bool ShowWindowsNotificationsInNotch { get; set; }
+        public bool LyricsOnlineEnabled { get; set; }
         public bool AutoCollapseOnLeave { get; set; }
         public bool FilterSensitiveClipboard { get; set; }
         public int ClipboardMaxItems { get; set; }
@@ -118,13 +124,21 @@ namespace NotchDesk
         public AppSettings()
         {
             AlwaysOnTop = true;
+            LaunchAtStartup = true;
             ThemeMode = "System";
             MonitorIndex = 0;
             Use24HourClock = false;
             TempUnit = "C";
             EdgeLighting = true;
+            LiquidGlassEnabled = false;
             AccentHex = "#3A3A44";
             CompanionEnabled = true;
+            BuddyGreetingEnabled = true;
+            BuddyUserName = "";
+            ShowNotchNotifications = true;
+            MirrorNotchToWindowsTray = false;
+            ShowWindowsNotificationsInNotch = false;
+            LyricsOnlineEnabled = false;
             AutoCollapseOnLeave = true;
             FilterSensitiveClipboard = true;
             ClipboardMaxItems = 80;
@@ -385,6 +399,42 @@ namespace NotchDesk
         public string Condition;
     }
 
+    public class LyricLine
+    {
+        public double TimeSeconds;
+        public string Text;
+
+        public LyricLine() { Text = ""; }
+        public LyricLine(double sec, string text) { TimeSeconds = sec; Text = text; }
+    }
+
+    public class DownloadEntry
+    {
+        public string FilePath;
+        public string FileName;
+        public long SizeBytes;
+        public bool IsInProgress;
+        public DateTime ModifiedLocal;
+    }
+
+    public class NotchNotificationItem
+    {
+        public string Id;
+        public string Kind; // "info", "clip", "buddy", "win", "timer", "file"
+        public string Title;
+        public string Detail;
+        public DateTime CreatedLocal;
+
+        public NotchNotificationItem()
+        {
+            Id = Guid.NewGuid().ToString("N");
+            Kind = "info";
+            Title = "";
+            Detail = "";
+            CreatedLocal = DateTime.Now;
+        }
+    }
+
     public class MediaSnapshot
     {
         public bool MetadataAvailable;
@@ -393,6 +443,12 @@ namespace NotchDesk
         public string Status;
         public string ArtworkBase64;
         public string Note;
+        public bool HasTimeline;
+        public double PositionSeconds;
+        public double DurationSeconds;
+        public DateTime SampledUtc;
+        public List<LyricLine> SyncedLyrics;
+        public string LyricsStatus;
 
         public MediaSnapshot()
         {
@@ -401,6 +457,8 @@ namespace NotchDesk
             Status = "";
             ArtworkBase64 = "";
             Note = "";
+            SyncedLyrics = new List<LyricLine>();
+            LyricsStatus = "";
         }
     }
 
@@ -440,6 +498,9 @@ namespace NotchDesk
         public int FileCount;
         public long TotalBytes;
         public string Summary;
+        public bool HasLimitPercent;
+        public double LimitPercent;
+        public string LimitLabel;
     }
 
     public class AppDataStore

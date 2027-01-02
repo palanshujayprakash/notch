@@ -13,26 +13,124 @@ namespace NotchDesk
     {
         private static string _icsStatus = "";
         private static string _aiStatus = "";
-        private static string _connStatus = "";
+        private static int _calYear;
+        private static int _calMonth;
+        private static string _calSelectedDate = "";
 
-        // 9. Calendar & Reminders
+        // 9. Calendar & Reminders (uses real system date, day, month, and year)
         public static UIElement BuildCalendar(AppContext ctx)
         {
             ThemePalette p = ctx.Theme;
-            StackPanel root = new StackPanel();
+            DateTime today = DateTime.Today;
+            if (_calYear == 0 || _calMonth == 0)
+            {
+                _calYear = today.Year;
+                _calMonth = today.Month;
+            }
+            if (string.IsNullOrEmpty(_calSelectedDate))
+                _calSelectedDate = today.ToString("yyyy-MM-dd");
 
+            DateTime firstOfMonth = new DateTime(_calYear, _calMonth, 1);
+            int daysInMonth = DateTime.DaysInMonth(_calYear, _calMonth);
+            int startDow = (int)firstOfMonth.DayOfWeek; // 0 = Sun
+
+            Grid split = new Grid();
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            // Left: Current-month real calendar grid
+            StackPanel calCard = new StackPanel();
+            DockPanel nav = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            StackPanel navBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            navBtns.Children.Add(ThemeManager.ActionBtn(p, "<", delegate
+            {
+                DateTime prev = firstOfMonth.AddMonths(-1);
+                _calYear = prev.Year; _calMonth = prev.Month;
+                ctx.RefreshCurrentView();
+            }));
+            navBtns.Children.Add(ThemeManager.ActionBtn(p, "Today", delegate
+            {
+                _calYear = today.Year; _calMonth = today.Month;
+                _calSelectedDate = today.ToString("yyyy-MM-dd");
+                ctx.RefreshCurrentView();
+            }));
+            navBtns.Children.Add(ThemeManager.ActionBtn(p, ">", delegate
+            {
+                DateTime next = firstOfMonth.AddMonths(1);
+                _calYear = next.Year; _calMonth = next.Month;
+                ctx.RefreshCurrentView();
+            }));
+            DockPanel.SetDock(navBtns, Dock.Right);
+            nav.Children.Add(navBtns);
+            nav.Children.Add(ThemeManager.Title(p, firstOfMonth.ToString("MMM yyyy"), 12));
+            calCard.Children.Add(nav);
+
+            System.Windows.Controls.Primitives.UniformGrid dowGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 7, Margin = new Thickness(0, 0, 0, 2) };
+            string[] dows = new string[] { "S", "M", "T", "W", "T", "F", "S" };
+            for (int i = 0; i < 7; i++)
+            {
+                dowGrid.Children.Add(new TextBlock { Text = dows[i], FontSize = 9, FontWeight = FontWeights.SemiBold, Foreground = p.TextMuted, HorizontalAlignment = HorizontalAlignment.Center });
+            }
+            calCard.Children.Add(dowGrid);
+
+            HashSet<string> eventDates = new HashSet<string>();
+            for (int i = 0; i < ctx.Store.Events.Count; i++)
+                if (!string.IsNullOrEmpty(ctx.Store.Events[i].DateIso)) eventDates.Add(ctx.Store.Events[i].DateIso);
+
+            System.Windows.Controls.Primitives.UniformGrid daysGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 7, Rows = 6 };
+            for (int cell = 0; cell < 42; cell++)
+            {
+                int dayNum = cell - startDow + 1;
+                if (dayNum < 1 || dayNum > daysInMonth)
+                {
+                    daysGrid.Children.Add(new Border { Height = 15 });
+                    continue;
+                }
+                string iso = new DateTime(_calYear, _calMonth, dayNum).ToString("yyyy-MM-dd");
+                bool isToday = (_calYear == today.Year && _calMonth == today.Month && dayNum == today.Day);
+                bool hasEv = eventDates.Contains(iso);
+                bool isSel = (iso == _calSelectedDate);
+
+                Border b = new Border
+                {
+                    CornerRadius = new CornerRadius(4),
+                    Background = isToday ? p.ActiveTileBg : (isSel ? p.HoverBg : Brushes.Transparent),
+                    Height = 15,
+                    Margin = new Thickness(1, 0, 1, 1),
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                TextBlock dt = new TextBlock
+                {
+                    Text = dayNum.ToString() + (hasEv ? "•" : ""),
+                    FontSize = 9,
+                    FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = isToday ? p.ActiveTileFg : p.TextPrimary,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                b.Child = dt;
+                string pickIso = iso;
+                b.MouseLeftButtonUp += delegate { _calSelectedDate = pickIso; ctx.RefreshCurrentView(); };
+                daysGrid.Children.Add(b);
+            }
+            calCard.Children.Add(daysGrid);
+
+            Border leftWrap = ThemeManager.Card(p, calCard, new Thickness(0, 0, 8, 0), new Thickness(8, 7, 8, 7), 12);
+            Grid.SetColumn(leftWrap, 0);
+            split.Children.Add(leftWrap);
+
+            // Right: Events for selected day / upcoming + quick add
+            StackPanel rightRoot = new StackPanel();
             StackPanel addP = new StackPanel();
-            addP.Children.Add(ThemeManager.Title(p, "Add Local Event / Reminder", 12.5));
-            StackPanel r1 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 6) };
-            System.Windows.Controls.TextBox titleBox = ThemeManager.Input(p, "", 220);
+            addP.Children.Add(ThemeManager.Muted(p, today.ToString("dddd, d MMMM yyyy") + "  •  Selected: " + _calSelectedDate, 10));
+            StackPanel r1 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+            System.Windows.Controls.TextBox titleBox = ThemeManager.Input(p, "", 165);
             titleBox.ToolTip = "Event title";
-            System.Windows.Controls.TextBox dateBox = ThemeManager.Input(p, DateTime.Now.ToString("yyyy-MM-dd"), 100);
-            dateBox.Margin = new Thickness(6, 0, 6, 0);
-            System.Windows.Controls.TextBox timeBox = ThemeManager.Input(p, "15:00", 65);
-            timeBox.Margin = new Thickness(0, 0, 8, 0);
+            System.Windows.Controls.TextBox timeBox = ThemeManager.Input(p, "15:00", 52);
+            timeBox.Margin = new Thickness(5, 0, 5, 0);
             System.Windows.Controls.CheckBox remCb = ThemeManager.Toggle(p, "Remind", true, delegate { });
+            remCb.Margin = new Thickness(0, 0, 5, 0);
             r1.Children.Add(titleBox);
-            r1.Children.Add(dateBox);
             r1.Children.Add(timeBox);
             r1.Children.Add(remCb);
             r1.Children.Add(ThemeManager.ActionBtn(p, "Add", delegate
@@ -41,7 +139,7 @@ namespace NotchDesk
                 if (t.Length == 0) return;
                 CalendarEventItem ev = new CalendarEventItem();
                 ev.Title = t;
-                ev.DateIso = (dateBox.Text ?? "").Trim();
+                ev.DateIso = _calSelectedDate;
                 ev.TimeText = (timeBox.Text ?? "").Trim();
                 ev.Remind = remCb.IsChecked == true;
                 ctx.Store.Events.Add(ev);
@@ -49,58 +147,53 @@ namespace NotchDesk
                 ctx.RefreshCurrentView();
             }, true));
             addP.Children.Add(r1);
-            root.Children.Add(ThemeManager.Card(p, addP));
+            rightRoot.Children.Add(ThemeManager.Card(p, addP, new Thickness(0, 0, 0, 6), new Thickness(9, 6, 9, 6), 12));
 
-            // Event list
             StackPanel listP = new StackPanel();
-            listP.Children.Add(ThemeManager.Title(p, "Upcoming Events", 12.5));
-            List<CalendarEventItem> sorted = ctx.Store.Events.OrderBy(e => e.DateIso).ThenBy(e => e.TimeText).ToList();
+            List<CalendarEventItem> sorted = ctx.Store.Events.OrderBy(e => e.DateIso).ThenBy(e => e.TimeText).Take(6).ToList();
             if (sorted.Count == 0)
             {
-                listP.Children.Add(ThemeManager.Muted(p, "No events saved yet."));
+                listP.Children.Add(ThemeManager.Muted(p, "No events saved yet.", 10.5));
             }
             else
             {
-                for (int i = 0; i < sorted.Count && i < 30; i++)
+                for (int i = 0; i < sorted.Count; i++)
                 {
                     CalendarEventItem ev = sorted[i];
-                    DockPanel row = new DockPanel { Margin = new Thickness(0, 3, 0, 2) };
+                    DockPanel row = new DockPanel { Margin = new Thickness(0, 1, 0, 1) };
                     System.Windows.Controls.Button del = ThemeManager.ActionBtn(p, "\u2715", delegate
                     {
                         ctx.Store.Events.Remove(ev);
                         ctx.SaveNow();
                         ctx.RefreshCurrentView();
                     });
+                    del.Padding = new Thickness(6, 1, 6, 1);
                     DockPanel.SetDock(del, Dock.Right);
                     row.Children.Add(del);
                     string badge = (ev.Source == "ics" ? "[ICS] " : "") + (ev.Remind ? "\u23F0 " : "");
-                    row.Children.Add(ThemeManager.Muted(p, ev.DateIso + " " + ev.TimeText + "  —  " + badge + ev.Title));
+                    row.Children.Add(ThemeManager.Muted(p, ev.DateIso + " " + ev.TimeText + " — " + badge + ev.Title, 10.5));
                     listP.Children.Add(row);
                 }
             }
-            root.Children.Add(ThemeManager.Card(p, listP));
+            rightRoot.Children.Add(ThemeManager.Card(p, listP, new Thickness(0, 0, 0, 6), new Thickness(9, 6, 9, 6), 12));
 
             // Optional ICS subscription (OFF by default)
             StackPanel subP = new StackPanel();
-            subP.Children.Add(ThemeManager.Title(p, "Optional .ics Calendar Subscription (Off by Default)", 12.5));
-            subP.Children.Add(ThemeManager.Muted(p, "Internet disclosure: Fetches read-only events from a URL you provide only when enabled and you click Sync.", 10.5));
-            subP.Children.Add(ThemeManager.Toggle(p, "Enable .ics subscription sync", ctx.Store.Settings.CalendarSubEnabled, delegate
+            subP.Children.Add(ThemeManager.Muted(p, "Optional .ics sync (off by default; uses internet when clicked):", 9.5));
+            StackPanel subRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+            System.Windows.Controls.CheckBox subCb = ThemeManager.Toggle(p, "On", ctx.Store.Settings.CalendarSubEnabled, delegate
             {
                 ctx.Store.Settings.CalendarSubEnabled = !ctx.Store.Settings.CalendarSubEnabled;
                 ctx.SaveNow();
-            }));
-            StackPanel subRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-            System.Windows.Controls.TextBox urlBox = ThemeManager.Input(p, ctx.Store.Settings.CalendarSubUrl, 340);
+            });
+            subCb.Margin = new Thickness(0, 0, 6, 0);
+            System.Windows.Controls.TextBox urlBox = ThemeManager.Input(p, ctx.Store.Settings.CalendarSubUrl, 230);
             urlBox.TextChanged += delegate { ctx.Store.Settings.CalendarSubUrl = urlBox.Text; };
+            subRow.Children.Add(subCb);
             subRow.Children.Add(urlBox);
             subRow.Children.Add(ThemeManager.ActionBtn(p, "Sync", delegate
             {
-                if (!ctx.Store.Settings.CalendarSubEnabled)
-                {
-                    _icsStatus = "Enable .ics subscription sync first.";
-                    ctx.RefreshCurrentView();
-                    return;
-                }
+                if (!ctx.Store.Settings.CalendarSubEnabled) { _icsStatus = "Enable .ics sync first."; ctx.RefreshCurrentView(); return; }
                 string url = (urlBox.Text ?? "").Trim();
                 ctx.Store.Settings.CalendarSubUrl = url;
                 ctx.SaveNow();
@@ -125,10 +218,12 @@ namespace NotchDesk
                 });
             }));
             subP.Children.Add(subRow);
-            if (!string.IsNullOrEmpty(_icsStatus)) subP.Children.Add(ThemeManager.Muted(p, _icsStatus, 11));
-            root.Children.Add(ThemeManager.Card(p, subP));
+            if (!string.IsNullOrEmpty(_icsStatus)) subP.Children.Add(ThemeManager.Muted(p, _icsStatus, 9.5));
+            rightRoot.Children.Add(ThemeManager.Card(p, subP, new Thickness(0), new Thickness(9, 6, 9, 6), 12));
 
-            return root;
+            Grid.SetColumn(rightRoot, 1);
+            split.Children.Add(rightRoot);
+            return split;
         }
 
         // 10. Clock & World Clocks
@@ -485,139 +580,199 @@ namespace NotchDesk
                     AiUsageEntry e = ctx.AiEntries[i];
                     StackPanel ep = new StackPanel();
                     ep.Children.Add(ThemeManager.Title(p, e.ToolName, 12));
-                    ep.Children.Add(ThemeManager.Muted(p, e.Summary));
-                    ep.Children.Add(ThemeManager.Muted(p, e.PathChecked, 10));
-                    root.Children.Add(ThemeManager.Card(p, ep));
+                    ep.Children.Add(ThemeManager.Muted(p, e.Summary, 10.5));
+                    if (e.HasLimitPercent)
+                    {
+                        ep.Children.Add(new TextBlock { Height = 4 });
+                        ep.Children.Add(ThemeManager.Bar(p, e.LimitPercent, 100));
+                        ep.Children.Add(ThemeManager.Muted(p, e.LimitLabel, 10));
+                    }
+                    else
+                    {
+                        ep.Children.Add(ThemeManager.Muted(p, "No usage limit % found in local files (never invented or fetched online).", 9.5));
+                    }
+                    root.Children.Add(ThemeManager.Card(p, ep, new Thickness(0, 0, 0, 6), new Thickness(10, 8, 10, 8), 12));
                 }
             }
             return root;
         }
 
-        // 15. Website Analytics & Revenue Connectors (ALL OFF by default, DPAPI encrypted tokens)
-        public static UIElement BuildAnalytics(AppContext ctx)
-        {
-            ThemePalette p = ctx.Theme;
-            StackPanel root = new StackPanel();
-            root.Children.Add(ThemeManager.Card(p, ThemeManager.Muted(p,
-                "Privacy: All connectors are disabled by default. No requests occur until you enable a connector, enter your token (encrypted with Windows DPAPI), and click Refresh. Tokens are never logged.", 11)));
-
-            if (!string.IsNullOrEmpty(_connStatus))
-                root.Children.Add(ThemeManager.Muted(p, _connStatus, 11));
-
-            for (int i = 0; i < ctx.Store.Settings.Connectors.Count; i++)
-            {
-                ConnectorConfig c = ctx.Store.Settings.Connectors[i];
-                StackPanel cp = new StackPanel();
-                DockPanel head = new DockPanel();
-                head.Children.Add(ThemeManager.Toggle(p, "Enabled", c.Enabled, delegate
-                {
-                    c.Enabled = !c.Enabled;
-                    ctx.SaveNow();
-                }));
-                head.Children.Add(ThemeManager.Title(p, c.Name, 12.5));
-                cp.Children.Add(head);
-
-                StackPanel fRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
-                System.Windows.Controls.TextBox siteBox = ThemeManager.Input(p, c.SiteId, 130);
-                siteBox.ToolTip = "Site ID (Plausible)";
-                System.Windows.Controls.TextBox endBox = ThemeManager.Input(p, c.EndpointUrl, 210);
-                endBox.Margin = new Thickness(6, 0, 6, 0);
-                endBox.ToolTip = "Optional custom endpoint URL";
-                PasswordBox tokBox = new PasswordBox { Width = 170, Padding = new Thickness(5, 3, 5, 3) };
-                tokBox.ToolTip = "API token (leave blank to keep existing saved token)";
-                fRow.Children.Add(siteBox);
-                fRow.Children.Add(endBox);
-                fRow.Children.Add(tokBox);
-                cp.Children.Add(fRow);
-
-                StackPanel btns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
-                btns.Children.Add(ThemeManager.ActionBtn(p, "Save Config", delegate
-                {
-                    c.SiteId = (siteBox.Text ?? "").Trim();
-                    c.EndpointUrl = (endBox.Text ?? "").Trim();
-                    if (!string.IsNullOrEmpty(tokBox.Password))
-                        c.ProtectedToken = SecretProtector.Protect(tokBox.Password);
-                    ctx.SaveNow();
-                    _connStatus = "Saved " + c.Name + " settings (token DPAPI encrypted).";
-                    ctx.RefreshCurrentView();
-                }));
-                btns.Children.Add(ThemeManager.ActionBtn(p, "Refresh", delegate
-                {
-                    if (!c.Enabled)
-                    {
-                        _connStatus = "Enable " + c.Name + " first.";
-                        ctx.RefreshCurrentView();
-                        return;
-                    }
-                    _connStatus = "Fetching " + c.Name + "...";
-                    ctx.RefreshCurrentView();
-                    ThreadPool.QueueUserWorkItem(delegate
-                    {
-                        string err;
-                        string val = NetworkClients.FetchConnectorMetric(c, out err);
-                        ctx.GetWindow().Dispatcher.BeginInvoke(new Action(delegate
-                        {
-                            if (!string.IsNullOrEmpty(err)) { c.LastError = err; _connStatus = c.Name + " error: " + err; }
-                            else
-                            {
-                                c.LastError = "";
-                                c.LastValue = val;
-                                c.LastUpdatedIso = DateTime.Now.ToString("HH:mm");
-                                _connStatus = c.Name + " updated.";
-                            }
-                            ctx.SaveNow();
-                            ctx.RefreshCurrentView();
-                        }));
-                    });
-                }, true));
-                btns.Children.Add(ThemeManager.ActionBtn(p, "Clear Token", delegate
-                {
-                    c.ProtectedToken = "";
-                    c.Enabled = false;
-                    c.LastValue = "";
-                    ctx.SaveNow();
-                    ctx.RefreshCurrentView();
-                }));
-                cp.Children.Add(btns);
-
-                string state = !string.IsNullOrEmpty(c.LastValue)
-                    ? (c.LastValue + " (updated " + c.LastUpdatedIso + ")")
-                    : (!string.IsNullOrEmpty(c.LastError) ? ("Last error: " + c.LastError) : "Not connected / no data fetched.");
-                cp.Children.Add(ThemeManager.Muted(p, state, 11));
-                root.Children.Add(ThemeManager.Card(p, cp));
-            }
-            return root;
-        }
-
-        // 16. Music Controls
+        // 15. Music Controls with album artwork, interactive seek bar, and synced lyrics (LRCLIB)
         public static UIElement BuildMusic(AppContext ctx)
         {
             ThemePalette p = ctx.Theme;
-            StackPanel card = new StackPanel();
-            card.Children.Add(ThemeManager.Title(p, "Music & Media Controls", 13));
-            if (ctx.Media != null && ctx.Media.MetadataAvailable && !string.IsNullOrEmpty(ctx.Media.Title))
+            MediaSnapshot m = ctx.Media ?? new MediaSnapshot();
+
+            Grid split = new Grid();
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(282) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            // Left: Album artwork + track details + interactive seek bar + SMTC playback controls
+            StackPanel left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+
+            Grid topInfo = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            topInfo.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            topInfo.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Border artBox = new Border
             {
-                card.Children.Add(ThemeManager.Title(p, ctx.Media.Title, 18));
-                card.Children.Add(ThemeManager.Muted(p, ctx.Media.Artist + (string.IsNullOrEmpty(ctx.Media.Status) ? "" : "  •  " + ctx.Media.Status)));
+                Width = 48,
+                Height = 48,
+                CornerRadius = new CornerRadius(10),
+                Background = p.TrackBg,
+                BorderBrush = p.CardBorder,
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (ctx.ArtworkImage != null)
+            {
+                artBox.Background = new ImageBrush(ctx.ArtworkImage) { Stretch = Stretch.UniformToFill };
             }
             else
             {
-                card.Children.Add(ThemeManager.Muted(p, (ctx.Media != null && !string.IsNullOrEmpty(ctx.Media.Note)) ? ctx.Media.Note : "No track metadata available. Hardware media keys still control Spotify, browsers, and media players."));
+                artBox.Child = ThemeManager.VectorIcon(ThemeManager.GetModulePathData(ModuleId.Music), p.TextMuted, 20, 1.5);
+            }
+            Grid.SetColumn(artBox, 0);
+            topInfo.Children.Add(artBox);
+
+            StackPanel meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            string title = (m.MetadataAvailable && !string.IsNullOrEmpty(m.Title)) ? m.Title : "Nothing playing";
+            string artist = (m.MetadataAvailable && !string.IsNullOrEmpty(m.Artist)) ? m.Artist : (!string.IsNullOrEmpty(m.Note) ? m.Note : "Media keys work with any player");
+            meta.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.Bold, Foreground = p.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
+            meta.Children.Add(new TextBlock { Text = artist, FontSize = 10.5, Foreground = p.TextMuted, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) });
+            if (m.MetadataAvailable && !string.IsNullOrEmpty(m.Status))
+                meta.Children.Add(new TextBlock { Text = m.Status, FontSize = 9.5, Foreground = p.TextMuted, Opacity = 0.75, Margin = new Thickness(0, 1, 0, 0) });
+            Grid.SetColumn(meta, 1);
+            topInfo.Children.Add(meta);
+            left.Children.Add(topInfo);
+
+            double curPos = 0;
+            bool isPlaying = string.Equals(m.Status, "Playing", StringComparison.OrdinalIgnoreCase);
+            if (m.HasTimeline && m.DurationSeconds > 0)
+            {
+                curPos = m.PositionSeconds;
+                if (isPlaying) curPos += Math.Max(0, (DateTime.UtcNow - m.SampledUtc).TotalSeconds);
+                if (curPos > m.DurationSeconds) curPos = m.DurationSeconds;
+
+                Slider seek = new Slider
+                {
+                    Minimum = 0,
+                    Maximum = m.DurationSeconds,
+                    Value = curPos,
+                    IsMoveToPointEnabled = true,
+                    Height = 16,
+                    Margin = new Thickness(0, 1, 0, 1)
+                };
+                TextBlock leftTime = ThemeManager.Muted(p, FormatMmSs(curPos), 9);
+                TextBlock rightTime = ThemeManager.Muted(p, "-" + FormatMmSs(Math.Max(0, m.DurationSeconds - curPos)), 9);
+                seek.PreviewMouseLeftButtonDown += delegate { ctx.MusicSeeking = true; };
+                seek.ValueChanged += delegate
+                {
+                    if (ctx.MusicSeeking)
+                    {
+                        leftTime.Text = FormatMmSs(seek.Value);
+                        rightTime.Text = "-" + FormatMmSs(Math.Max(0, m.DurationSeconds - seek.Value));
+                    }
+                };
+                Action commitSeek = delegate
+                {
+                    if (!ctx.MusicSeeking) return;
+                    double target = seek.Value;
+                    ctx.MusicSeeking = false;
+                    m.PositionSeconds = target;
+                    m.SampledUtc = DateTime.UtcNow;
+                    MediaTracker.SeekAsync(target);
+                    ctx.RefreshCurrentView();
+                };
+                seek.PreviewMouseLeftButtonUp += delegate { commitSeek(); };
+                seek.LostMouseCapture += delegate { commitSeek(); };
+                left.Children.Add(seek);
+
+                DockPanel times = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                DockPanel.SetDock(rightTime, Dock.Right);
+                times.Children.Add(rightTime);
+                times.Children.Add(leftTime);
+                left.Children.Add(times);
             }
 
-            StackPanel btns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 8) };
-            btns.Children.Add(ThemeManager.ActionBtn(p, "\u23EE Previous", delegate { NativeApi.SendKeyTap(NativeApi.VK_MEDIA_PREV_TRACK); }));
-            btns.Children.Add(ThemeManager.ActionBtn(p, "\u23EF Play / Pause", delegate { NativeApi.SendKeyTap(NativeApi.VK_MEDIA_PLAY_PAUSE); }, true));
-            btns.Children.Add(ThemeManager.ActionBtn(p, "\u23ED Next", delegate { NativeApi.SendKeyTap(NativeApi.VK_MEDIA_NEXT_TRACK); }));
-            btns.Children.Add(ThemeManager.ActionBtn(p, "\uD83D\uDD07 Mute", delegate { NativeApi.SendKeyTap(NativeApi.VK_VOLUME_MUTE); }));
-            card.Children.Add(btns);
+            StackPanel btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 3) };
+            btns.Children.Add(ThemeManager.IconBtn(p, ThemeManager.VectorIcon(ThemeManager.IconPrev, p.TextPrimary, 13, 1.5, true), "Previous", delegate { MediaTracker.SendCommandAsync("PREV", NativeApi.VK_MEDIA_PREV_TRACK); }, false, 28, 14));
+            System.Windows.Controls.Button ppBtn = ThemeManager.CircleBtn(p, ThemeManager.VectorIcon(isPlaying ? ThemeManager.IconPause : ThemeManager.IconPlay, p.ActiveTileFg, 13, 1.5, true), "Play / Pause", delegate { MediaTracker.SendCommandAsync("PLAYPAUSE", NativeApi.VK_MEDIA_PLAY_PAUSE); }, 34);
+            ppBtn.Background = p.ActiveTileBg;
+            ppBtn.Margin = new Thickness(6, 0, 6, 0);
+            btns.Children.Add(ppBtn);
+            btns.Children.Add(ThemeManager.IconBtn(p, ThemeManager.VectorIcon(ThemeManager.IconNext, p.TextPrimary, 13, 1.5, true), "Next", delegate { MediaTracker.SendCommandAsync("NEXT", NativeApi.VK_MEDIA_NEXT_TRACK); }, false, 28, 14));
+            btns.Children.Add(ThemeManager.IconBtn(p, ThemeManager.VectorIcon(ThemeManager.IconVolumeMute, p.TextMuted, 13, 1.6), "Mute", delegate { NativeApi.SendKeyTap(NativeApi.VK_VOLUME_MUTE); }, false, 28, 14));
+            left.Children.Add(btns);
 
-            card.Children.Add(ThemeManager.Toggle(p, "Read track metadata via Windows 10+ SMTC (auto-skips on Win7/8)", ctx.Store.Settings.SmtcMediaEnabled, delegate
+            left.Children.Add(ThemeManager.Toggle(p, "SMTC metadata (Win10+)", ctx.Store.Settings.SmtcMediaEnabled, delegate
             {
                 ctx.Store.Settings.SmtcMediaEnabled = !ctx.Store.Settings.SmtcMediaEnabled;
                 ctx.SaveNow();
             }));
-            return ThemeManager.Card(p, card);
+            Border leftCard = ThemeManager.Card(p, left, new Thickness(0, 0, 8, 0), new Thickness(11, 8, 11, 8), 14);
+            Grid.SetColumn(leftCard, 0);
+            split.Children.Add(leftCard);
+
+            // Right: Synchronized lyrics pane (optional LRCLIB)
+            StackPanel right = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            DockPanel lHead = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            System.Windows.Controls.CheckBox lyrCb = ThemeManager.Toggle(p, "LRCLIB lyrics", ctx.Store.Settings.LyricsOnlineEnabled, delegate
+            {
+                ctx.Store.Settings.LyricsOnlineEnabled = !ctx.Store.Settings.LyricsOnlineEnabled;
+                ctx.LyricsTrackKey = "";
+                ctx.SaveNow();
+                ctx.RefreshCurrentView();
+            });
+            lyrCb.FontSize = 10.5;
+            lyrCb.Margin = new Thickness(0);
+            DockPanel.SetDock(lyrCb, Dock.Right);
+            lHead.Children.Add(lyrCb);
+            lHead.Children.Add(ThemeManager.Muted(p, "SYNCED LYRICS", 9.5));
+            right.Children.Add(lHead);
+
+            if (m.SyncedLyrics != null && m.SyncedLyrics.Count > 0)
+            {
+                int activeIdx = LrcParser.FindActiveIndex(m.SyncedLyrics, curPos);
+                int start = Math.Max(0, activeIdx - 2);
+                int end = Math.Min(m.SyncedLyrics.Count - 1, start + 4);
+                for (int i = start; i <= end; i++)
+                {
+                    bool isCur = (i == activeIdx);
+                    right.Children.Add(new TextBlock
+                    {
+                        Text = m.SyncedLyrics[i].Text,
+                        FontSize = isCur ? 12.5 : 10.5,
+                        FontWeight = isCur ? FontWeights.Bold : FontWeights.Normal,
+                        Foreground = isCur ? p.TextPrimary : p.TextMuted,
+                        Opacity = isCur ? 1.0 : 0.62,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(0, 1.5, 0, 1.5)
+                    });
+                }
+            }
+            else
+            {
+                right.Children.Add(ThemeManager.Title(p, "Lyrics unavailable", 12));
+                right.Children.Add(ThemeManager.Muted(p,
+                    !string.IsNullOrEmpty(m.LyricsStatus)
+                        ? m.LyricsStatus
+                        : "Enable LRCLIB lyrics (free, no key) to match timed lyrics by title and artist.",
+                    10));
+            }
+
+            Border rightCard = ThemeManager.Card(p, right, new Thickness(0), new Thickness(12, 8, 12, 8), 14);
+            Grid.SetColumn(rightCard, 1);
+            split.Children.Add(rightCard);
+            return split;
+        }
+
+        private static string FormatMmSs(double seconds)
+        {
+            if (seconds < 0) seconds = 0;
+            TimeSpan ts = TimeSpan.FromSeconds(seconds);
+            return string.Format("{0}:{1:00}", (int)ts.TotalMinutes, ts.Seconds);
         }
 
         // 17. Settings & Visual Extras
@@ -649,9 +804,64 @@ namespace NotchDesk
                 ctx.SaveNow();
                 ctx.RebuildShell();
             }));
+            vis.Children.Add(ThemeManager.Toggle(p, "Launch at Windows sign-in", ctx.Store.Settings.LaunchAtStartup, delegate
+            {
+                bool next = !ctx.Store.Settings.LaunchAtStartup;
+                string err;
+                if (!StartupManager.SetEnabled(next, out err))
+                {
+                    ctx.Notify("Startup Setting", "Could not update Windows sign-in startup: " + err);
+                    ctx.RefreshCurrentView();
+                    return;
+                }
+                ctx.Store.Settings.LaunchAtStartup = next;
+                ctx.SaveNow();
+                ctx.Notify("Startup Setting", next ? "Enabled: NotchDesk will launch at Windows sign-in." : "Disabled: NotchDesk will not launch at Windows sign-in.");
+            }));
             vis.Children.Add(ThemeManager.Toggle(p, "Auto-collapse when mouse leaves notch", ctx.Store.Settings.AutoCollapseOnLeave, delegate
             {
                 ctx.Store.Settings.AutoCollapseOnLeave = !ctx.Store.Settings.AutoCollapseOnLeave;
+                ctx.SaveNow();
+            }));
+            vis.Children.Add(ThemeManager.Toggle(p, "Liquid Glass (translucent frosted panel with highlights)", ctx.Store.Settings.LiquidGlassEnabled, delegate
+            {
+                ctx.Store.Settings.LiquidGlassEnabled = !ctx.Store.Settings.LiquidGlassEnabled;
+                ctx.SaveNow();
+                ctx.RebuildShell();
+            }));
+            vis.Children.Add(ThemeManager.Toggle(p, "Show NotchDesk notifications inside the notch", ctx.Store.Settings.ShowNotchNotifications, delegate
+            {
+                ctx.Store.Settings.ShowNotchNotifications = !ctx.Store.Settings.ShowNotchNotifications;
+                ctx.SaveNow();
+            }));
+            vis.Children.Add(ThemeManager.Toggle(p, "Also send Windows tray balloon notifications (may duplicate)", ctx.Store.Settings.MirrorNotchToWindowsTray, delegate
+            {
+                ctx.Store.Settings.MirrorNotchToWindowsTray = !ctx.Store.Settings.MirrorNotchToWindowsTray;
+                ctx.SaveNow();
+            }));
+            vis.Children.Add(ThemeManager.Toggle(p, "Mirror Windows app notifications into notch (Win10+ optional)", ctx.Store.Settings.ShowWindowsNotificationsInNotch, delegate
+            {
+                ctx.Store.Settings.ShowWindowsNotificationsInNotch = !ctx.Store.Settings.ShowWindowsNotificationsInNotch;
+                ctx.SaveNow();
+                ctx.RefreshCurrentView();
+            }));
+            if (ctx.Store.Settings.ShowWindowsNotificationsInNotch && !string.IsNullOrEmpty(ctx.WinNotifStatus))
+                vis.Children.Add(ThemeManager.Muted(p, ctx.WinNotifStatus, 10));
+            vis.Children.Add(ThemeManager.Toggle(p, "Buddy greeting notification at launch (Good morning / afternoon / evening / night)", ctx.Store.Settings.BuddyGreetingEnabled, delegate
+            {
+                ctx.Store.Settings.BuddyGreetingEnabled = !ctx.Store.Settings.BuddyGreetingEnabled;
+                ctx.SaveNow();
+            }));
+            StackPanel nameRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
+            nameRow.Children.Add(ThemeManager.Muted(p, "Greeting name (optional): "));
+            System.Windows.Controls.TextBox bName = ThemeManager.Input(p, ctx.Store.Settings.BuddyUserName, 160);
+            bName.TextChanged += delegate { ctx.Store.Settings.BuddyUserName = bName.Text; ctx.SaveSoon(); };
+            nameRow.Children.Add(bName);
+            vis.Children.Add(nameRow);
+            vis.Children.Add(ThemeManager.Toggle(p, "Online synced lyrics via LRCLIB (free, no key; off by default)", ctx.Store.Settings.LyricsOnlineEnabled, delegate
+            {
+                ctx.Store.Settings.LyricsOnlineEnabled = !ctx.Store.Settings.LyricsOnlineEnabled;
+                ctx.LyricsTrackKey = "";
                 ctx.SaveNow();
             }));
             vis.Children.Add(ThemeManager.Toggle(p, "Edge lighting glow", ctx.Store.Settings.EdgeLighting, delegate
