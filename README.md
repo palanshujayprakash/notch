@@ -2,6 +2,12 @@
 
 A free, local-first, privacy-first Windows desktop notch app inspired by the feature categories of Vayli — built with an original C# WPF implementation, zero external dependencies, no payments, and no telemetry.
 
+## Download
+Download the latest free Windows release (`NotchDesk-v1.0.0-win.zip`):
+https://github.com/palanshujayprakash/notch/releases
+
+Extract the ZIP and run `NotchDesk.exe` — no installer or administrator rights required.
+
 ## Free & Privacy Guarantees
 - **100% free**: No subscription, trial, paid tier, license key, in-app purchase, ads, or paywall.
 - **No telemetry**: Usage data never leaves your PC.
